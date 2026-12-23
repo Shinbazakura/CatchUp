@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.git
+.env
+.env.*
+!.env.example
+client/dist
+server/data
+server/uploads
+serverExample
+*.db
+*.db-wal
+*.db-shm
+*.log

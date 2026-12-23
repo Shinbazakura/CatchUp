@@ -1,0 +1,17 @@
+{
+  "name": "catchup",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CatchUp — receipt-first personal finance wallet with LLM autofill and read-only MCP server",
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,magenta \"pnpm --filter catchup-server dev\" \"pnpm --filter catchup-client dev\"",
+    "build": "pnpm --filter catchup-client build",
+    "start": "pnpm --filter catchup-server start",
+    "test": "pnpm --filter catchup-server test",
+    "lint": "pnpm --filter catchup-client lint",
+    "typecheck": "pnpm --filter catchup-client exec tsc -b"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
