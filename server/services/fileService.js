@@ -1,8 +1,21 @@
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { getConfig } from '../config/env.js'
-import * as photoBacklogModel from '../models/photoBacklogModel.js'
+import * as reviewInboxModel from '../models/reviewInboxModel.js'
 import * as transactionModel from '../models/transactionModel.js'
+
+const MIME_TO_EXT = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // 10 MB
 
 export function toImageUrl(filename) {
   return `uploads/${path.basename(filename)}`
@@ -28,11 +41,53 @@ export function getSafeUploadPath(filename) {
   return fullPath
 }
 
+export function saveBase64Image({ base64Data, mimeType, filenameHint = '' }) {
+  if (typeof base64Data !== 'string' || !base64Data.trim()) {
+    throw new Error('image_base64 is required')
+  }
+
+  let cleanBase64 = base64Data.trim()
+  let detectedMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : ''
+
+  const dataUrlMatch = cleanBase64.match(/^data:([^;]+);base64,(.+)$/i)
+  if (dataUrlMatch) {
+    detectedMime = detectedMime || dataUrlMatch[1].toLowerCase()
+    cleanBase64 = dataUrlMatch[2]
+  }
+
+  if (!MIME_TO_EXT[detectedMime]) {
+    throw new Error('Unsupported mime_type. Allowed: image/jpeg, image/png, image/webp, image/gif, image/heic')
+  }
+
+  const buffer = Buffer.from(cleanBase64, 'base64')
+  if (!buffer || buffer.length === 0) {
+    throw new Error('Decoded image is empty')
+  }
+  if (buffer.length > MAX_IMAGE_BYTES) {
+    throw new Error('Image exceeds the 10 MB size limit')
+  }
+
+  const ext = MIME_TO_EXT[detectedMime]
+  const safeHint = String(filenameHint || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 24)
+  const suffix = safeHint ? `-${safeHint}` : ''
+  const filename = `${crypto.randomUUID()}${suffix}${ext}`
+
+  const { uploadsDir } = getConfig()
+  fs.mkdirSync(uploadsDir, { recursive: true })
+  const fullPath = path.join(uploadsDir, filename)
+  fs.writeFileSync(fullPath, buffer)
+
+  return { filename, imageUrl: toImageUrl(filename), bytes: buffer.length }
+}
+
 export function deleteUploadIfUnused(imageUrl) {
   if (!imageUrl) return false
   const txCount = transactionModel.countByImageUrl(imageUrl)
-  const backlogCount = photoBacklogModel.countActiveByImageUrl(imageUrl)
-  if (txCount > 0 || backlogCount > 0) return false
+  const inboxCount = reviewInboxModel.countActiveByImageUrl(imageUrl)
+  if (txCount > 0 || inboxCount > 0) return false
 
   const filename = extractFilename(imageUrl)
   if (!filename) return false

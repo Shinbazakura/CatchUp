@@ -21,6 +21,7 @@ export function getConfig() {
     uploadsDir: process.env.UPLOADS_DIR || path.join(SERVER_ROOT, 'uploads'),
     clientDistDir: process.env.CLIENT_DIST_DIR || path.resolve(SERVER_ROOT, '..', 'client', 'dist'),
     clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+    appPublicUrl: (process.env.APP_PUBLIC_URL || '').trim().replace(/\/+$/, ''),
     currency,
     locale,
     allowRegistration,
@@ -31,5 +32,8 @@ export function getConfig() {
     llmConfigured: Boolean(llmApiKey) || llmMock,
     llmTimeoutMs: Number(process.env.LLM_TIMEOUT_MS) || 45000,
     llmConcurrency: Math.max(1, Number(process.env.LLM_CONCURRENCY) || 2),
+    nudgeWebhookUrl: (process.env.BACKLOG_NUDGE_WEBHOOK_URL || '').trim(),
+    nudgeStaleHours: Math.max(1, Number(process.env.BACKLOG_NUDGE_STALE_HOURS) || 24),
+    nudgeCooldownHours: Math.max(1, Number(process.env.BACKLOG_NUDGE_COOLDOWN_HOURS) || 24),
   }
 }

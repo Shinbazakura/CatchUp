@@ -65,18 +65,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             role="status"
             className={`pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-xl border px-4 py-3 shadow-lg backdrop-blur-sm transition-all ${
               toast.variant === 'error'
-                ? 'border-rose-200 bg-rose-50/95 text-rose-900'
+                ? 'border-rose-200 bg-rose-50/95 text-rose-900 dark:border-rose-800 dark:bg-rose-950/95 dark:text-rose-100'
                 : toast.variant === 'success'
-                  ? 'border-emerald-200 bg-emerald-50/95 text-emerald-900'
-                  : 'border-stone-200 bg-white/95 text-stone-900'
+                  ? 'border-emerald-200 bg-emerald-50/95 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/95 dark:text-emerald-100'
+                  : 'border-stone-200 bg-white/95 text-stone-900 dark:border-stone-700 dark:bg-stone-900/95 dark:text-stone-100'
             }`}
           >
             {toast.variant === 'error' ? (
-              <XCircle className="h-5 w-5 shrink-0 text-rose-600" />
+              <XCircle className="h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" />
             ) : toast.variant === 'success' ? (
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
             ) : (
-              <Info className="h-5 w-5 shrink-0 text-indigo-600" />
+              <Info className="h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
             )}
             <p className="flex-1 text-sm font-medium leading-snug">{toast.message}</p>
             {toast.action && (
@@ -86,7 +86,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   toast.action?.onClick()
                   dismissToast(toast.id)
                 }}
-                className="shrink-0 rounded-lg bg-stone-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-stone-700"
+                className="shrink-0 rounded-lg bg-stone-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-stone-700 dark:bg-indigo-600 dark:hover:bg-indigo-500"
               >
                 {toast.action.label}
               </button>
@@ -95,7 +95,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss notification"
-              className="shrink-0 rounded-md p-1 text-stone-500 hover:bg-stone-200/60 hover:text-stone-800"
+              className="shrink-0 rounded-md p-1 text-stone-500 hover:bg-stone-200/60 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-100"
             >
               <X className="h-4 w-4" />
             </button>

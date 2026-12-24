@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import fs from 'fs'
 import path from 'path'
 import { getConfig } from './env.js'
+import { runMigrations } from './migrations.js'
 
 let dbInstance = null
 
@@ -34,6 +35,7 @@ export function initDB(customDbPath) {
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
 
+  // Base v1 schema (created if fresh DB; existing v1 DBs skip CREATE and proceed to migrations)
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id            TEXT PRIMARY KEY,
@@ -63,16 +65,6 @@ export function initDB(customDbPath) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    CREATE TABLE IF NOT EXISTS photo_backlog (
-      id                       TEXT PRIMARY KEY,
-      user_id                  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      image_url                TEXT NOT NULL,
-      llm_result               TEXT,
-      status                   TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'discarded')),
-      confirmed_transaction_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
-      created_at               TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
     CREATE TABLE IF NOT EXISTS api_tokens (
       id           TEXT PRIMARY KEY,
       user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -86,18 +78,11 @@ export function initDB(customDbPath) {
     CREATE INDEX IF NOT EXISTS idx_wallets_user_id
       ON wallets(user_id);
 
-    CREATE INDEX IF NOT EXISTS idx_transactions_user_date
-      ON transactions(user_id, date DESC, created_at DESC);
-
-    CREATE INDEX IF NOT EXISTS idx_transactions_wallet_id
-      ON transactions(wallet_id);
-
-    CREATE INDEX IF NOT EXISTS idx_photo_backlog_user_status
-      ON photo_backlog(user_id, status, created_at DESC);
-
     CREATE INDEX IF NOT EXISTS idx_api_tokens_user_id
       ON api_tokens(user_id);
   `)
+
+  runMigrations(db)
 
   dbInstance = db
   return db

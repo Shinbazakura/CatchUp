@@ -53,26 +53,28 @@ export function AuthPage({ mode }: AuthPageProps) {
   }
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4 py-12">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4 py-12 dark:bg-stone-950">
       <div className="w-full max-w-sm">
         <div className="mb-8 text-center">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-md shadow-indigo-600/20">
             <Receipt className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-stone-900">CatchUp</h1>
-          <p className="mt-1 text-sm text-stone-500">
+          <h1 className="text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-100">
+            CatchUp
+          </h1>
+          <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">
             Snap receipts now, reconcile your wallets effortlessly.
           </p>
         </div>
 
-        <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-xs">
-          <h2 className="mb-5 text-lg font-semibold text-stone-900">
+        <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-xs dark:border-stone-800 dark:bg-stone-900">
+          <h2 className="mb-5 text-lg font-semibold text-stone-900 dark:text-stone-100">
             {isRegister ? 'Create your account' : 'Sign in to your wallet'}
           </h2>
 
           {registrationDisabled ? (
             <div className="space-y-4">
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
                 New account registration is disabled on this CatchUp instance.
               </div>
               <Link
@@ -87,14 +89,17 @@ export function AuthPage({ mode }: AuthPageProps) {
               {error && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200"
                 >
                   {error}
                 </div>
               )}
 
               <div>
-                <label htmlFor="auth-username" className="mb-1.5 block text-sm font-medium text-stone-700">
+                <label
+                  htmlFor="auth-username"
+                  className="mb-1.5 block text-sm font-medium text-stone-700 dark:text-stone-300"
+                >
                   Username
                 </label>
                 <input
@@ -105,12 +110,15 @@ export function AuthPage({ mode }: AuthPageProps) {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="yourname"
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 shadow-2xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 shadow-2xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
                 />
               </div>
 
               <div>
-                <label htmlFor="auth-password" className="mb-1.5 block text-sm font-medium text-stone-700">
+                <label
+                  htmlFor="auth-password"
+                  className="mb-1.5 block text-sm font-medium text-stone-700 dark:text-stone-300"
+                >
                   Password
                 </label>
                 <input
@@ -121,7 +129,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={isRegister ? 'At least 6 characters' : '••••••••'}
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 shadow-2xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 shadow-2xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
                 />
               </div>
 
@@ -141,18 +149,24 @@ export function AuthPage({ mode }: AuthPageProps) {
             </form>
           )}
 
-          <div className="mt-5 border-t border-stone-100 pt-4 text-center text-sm text-stone-600">
+          <div className="mt-5 border-t border-stone-100 pt-4 text-center text-sm text-stone-600 dark:border-stone-800 dark:text-stone-400">
             {isRegister ? (
               <>
                 Already have an account?{' '}
-                <Link to="/login" className="font-semibold text-indigo-600 hover:text-indigo-700">
+                <Link
+                  to="/login"
+                  className="font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                >
                   Sign in
                 </Link>
               </>
             ) : config.allowRegistration ? (
               <>
                 New to CatchUp?{' '}
-                <Link to="/register" className="font-semibold text-indigo-600 hover:text-indigo-700">
+                <Link
+                  to="/register"
+                  className="font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                >
                   Create an account
                 </Link>
               </>

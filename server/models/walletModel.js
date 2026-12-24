@@ -1,65 +1,52 @@
 import crypto from 'crypto'
 import { getDB } from '../config/db.js'
 
+const WALLET_SELECT_SQL = `
+  SELECT
+    w.id,
+    w.user_id,
+    w.label,
+    w.initial_balance,
+    w.created_at,
+    (
+      SELECT COUNT(*)
+      FROM transactions t
+      WHERE t.wallet_id = w.id OR t.to_wallet_id = w.id
+    ) AS transaction_count,
+    (
+      SELECT COUNT(*)
+      FROM recurring_rules r
+      WHERE r.wallet_id = w.id OR r.to_wallet_id = w.id
+    ) AS recurring_count,
+    w.initial_balance + COALESCE(
+      (
+        SELECT SUM(
+          CASE
+            WHEN t.type = 'income' AND t.wallet_id = w.id THEN t.amount
+            WHEN t.type = 'expense' AND t.wallet_id = w.id THEN -t.amount
+            WHEN t.type = 'transfer' AND t.wallet_id = w.id THEN -(t.amount + t.transfer_fee)
+            WHEN t.type = 'transfer' AND t.to_wallet_id = w.id THEN t.amount
+            ELSE 0
+          END
+        )
+        FROM transactions t
+        WHERE t.wallet_id = w.id OR t.to_wallet_id = w.id
+      ),
+      0
+    ) AS balance
+  FROM wallets w
+`
+
 export function listByUser(userId) {
   const db = getDB()
   return db
-    .prepare(
-      `
-      SELECT
-        w.id,
-        w.user_id,
-        w.label,
-        w.created_at,
-        COUNT(t.id) AS transaction_count,
-        COALESCE(
-          SUM(
-            CASE
-              WHEN t.type = 'income' THEN t.amount
-              WHEN t.type = 'expense' THEN -t.amount
-              ELSE 0
-            END
-          ),
-          0
-        ) AS balance
-      FROM wallets w
-      LEFT JOIN transactions t ON t.wallet_id = w.id
-      WHERE w.user_id = ?
-      GROUP BY w.id
-      ORDER BY w.created_at ASC, w.label ASC
-      `,
-    )
+    .prepare(`${WALLET_SELECT_SQL} WHERE w.user_id = ? ORDER BY w.created_at ASC, w.label ASC`)
     .all(userId)
 }
 
 export function findByIdForUser(id, userId) {
   const db = getDB()
-  return db
-    .prepare(
-      `
-      SELECT
-        w.id,
-        w.user_id,
-        w.label,
-        w.created_at,
-        COUNT(t.id) AS transaction_count,
-        COALESCE(
-          SUM(
-            CASE
-              WHEN t.type = 'income' THEN t.amount
-              WHEN t.type = 'expense' THEN -t.amount
-              ELSE 0
-            END
-          ),
-          0
-        ) AS balance
-      FROM wallets w
-      LEFT JOIN transactions t ON t.wallet_id = w.id
-      WHERE w.id = ? AND w.user_id = ?
-      GROUP BY w.id
-      `,
-    )
-    .get(id, userId)
+  return db.prepare(`${WALLET_SELECT_SQL} WHERE w.id = ? AND w.user_id = ?`).get(id, userId)
 }
 
 export function findByLabelForUser(label, userId, excludeId = null) {
@@ -76,20 +63,43 @@ export function findByLabelForUser(label, userId, excludeId = null) {
     .get(userId, label)
 }
 
-export function createWallet({ userId, label }) {
+export function createWallet({ userId, label, initialBalance = 0 }) {
   const db = getDB()
   const id = crypto.randomUUID()
-  db.prepare('INSERT INTO wallets (id, user_id, label) VALUES (?, ?, ?)').run(id, userId, label)
+  db.prepare('INSERT INTO wallets (id, user_id, label, initial_balance) VALUES (?, ?, ?, ?)').run(
+    id,
+    userId,
+    label,
+    initialBalance,
+  )
+  return findByIdForUser(id, userId)
+}
+
+export function updateWallet(id, userId, { label, initial_balance }) {
+  const db = getDB()
+  const sets = []
+  const params = []
+
+  if (label !== undefined) {
+    sets.push('label = ?')
+    params.push(label)
+  }
+  if (initial_balance !== undefined) {
+    sets.push('initial_balance = ?')
+    params.push(initial_balance)
+  }
+  if (sets.length === 0) return findByIdForUser(id, userId)
+
+  params.push(id, userId)
+  const res = db
+    .prepare(`UPDATE wallets SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`)
+    .run(...params)
+  if (res.changes === 0) return null
   return findByIdForUser(id, userId)
 }
 
 export function renameWallet(id, userId, label) {
-  const db = getDB()
-  const res = db
-    .prepare('UPDATE wallets SET label = ? WHERE id = ? AND user_id = ?')
-    .run(label, id, userId)
-  if (res.changes === 0) return null
-  return findByIdForUser(id, userId)
+  return updateWallet(id, userId, { label })
 }
 
 export function deleteWallet(id, userId) {

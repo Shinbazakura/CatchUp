@@ -5,7 +5,8 @@ import { fileURLToPath } from 'url'
 import { createApp } from './app.js'
 import { initDB } from './config/db.js'
 import { getConfig } from './config/env.js'
-import { recoverStuckProcessing } from './models/photoBacklogModel.js'
+import { recoverStuckProcessing } from './models/reviewInboxModel.js'
+import { startScheduler } from './services/schedulerService.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -28,11 +29,13 @@ initDB(config.dbPath)
 
 const recovered = recoverStuckProcessing()
 if (recovered > 0) {
-  console.log(`[CatchUp] Recovered ${recovered} interrupted backlog photo(s) to failed state`)
+  console.log(`[CatchUp] Recovered ${recovered} interrupted inbox photo(s) to failed state`)
 }
+
+startScheduler()
 
 const app = createApp()
 
 app.listen(config.port, () => {
-  console.log(`[CatchUp] Server listening on http://localhost:${config.port}`)
+  console.log(`[CatchUp] Server v2 listening on http://localhost:${config.port}`)
 })

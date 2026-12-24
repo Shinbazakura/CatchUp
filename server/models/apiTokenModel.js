@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { TOKEN_SCOPES } from '../config/constants.js'
 import { getDB } from '../config/db.js'
 
 function hashToken(rawToken) {
@@ -10,7 +11,7 @@ export function listByUser(userId) {
   return db
     .prepare(
       `
-      SELECT id, label, token_prefix, created_at, last_used_at
+      SELECT id, label, token_prefix, scope, created_at, last_used_at
       FROM api_tokens
       WHERE user_id = ?
       ORDER BY created_at DESC
@@ -19,23 +20,24 @@ export function listByUser(userId) {
     .all(userId)
 }
 
-export function createToken({ userId, label }) {
+export function createToken({ userId, label, scope = 'read_only' }) {
   const db = getDB()
   const id = crypto.randomUUID()
   const rawToken = `cu_${crypto.randomBytes(24).toString('hex')}`
   const tokenHash = hashToken(rawToken)
   const tokenPrefix = rawToken.slice(0, 11)
+  const safeScope = TOKEN_SCOPES.includes(scope) ? scope : 'read_only'
 
   db.prepare(
     `
-    INSERT INTO api_tokens (id, user_id, label, token_hash, token_prefix)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO api_tokens (id, user_id, label, token_hash, token_prefix, scope)
+    VALUES (?, ?, ?, ?, ?, ?)
     `,
-  ).run(id, userId, label, tokenHash, tokenPrefix)
+  ).run(id, userId, label, tokenHash, tokenPrefix, safeScope)
 
   const record = db
     .prepare(
-      'SELECT id, label, token_prefix, created_at, last_used_at FROM api_tokens WHERE id = ?',
+      'SELECT id, label, token_prefix, scope, created_at, last_used_at FROM api_tokens WHERE id = ?',
     )
     .get(id)
 
@@ -52,6 +54,8 @@ export function findUserByRawToken(rawToken) {
       `
       SELECT
         t.id AS token_id,
+        t.label AS token_label,
+        t.scope AS token_scope,
         u.id AS user_id,
         u.username AS username
       FROM api_tokens t
@@ -67,6 +71,8 @@ export function findUserByRawToken(rawToken) {
 
   return {
     tokenId: row.token_id,
+    tokenLabel: row.token_label,
+    scope: row.token_scope || 'read_only',
     user: {
       id: row.user_id,
       username: row.username,

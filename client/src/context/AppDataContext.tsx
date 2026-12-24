@@ -8,26 +8,27 @@ import {
   type ReactNode,
 } from 'react'
 import { api } from '../api/client'
-import type { PhotoBacklogItem, Wallet } from '../types'
+import type { InboxItem, Wallet } from '../types'
 import { useAuth } from './AuthContext'
 import { useToast } from './ToastContext'
 
 interface AppDataContextValue {
   wallets: Wallet[]
   categories: string[]
-  pendingBacklog: PhotoBacklogItem[]
+  pendingBacklog: InboxItem[]
   pendingCount: number
+  oldestPendingCreatedAt: string | null
   uploading: boolean
   dataVersion: number
-  reviewItem: PhotoBacklogItem | null
-  setReviewItem: (item: PhotoBacklogItem | null) => void
+  reviewItem: InboxItem | null
+  setReviewItem: (item: InboxItem | null) => void
   manualModalOpen: boolean
   setManualModalOpen: (open: boolean) => void
   refreshWallets: () => Promise<void>
   refreshCategories: () => Promise<void>
-  refreshBacklog: () => Promise<PhotoBacklogItem[]>
+  refreshBacklog: () => Promise<InboxItem[]>
   bumpDataVersion: () => void
-  uploadReceipts: (files: File[]) => Promise<PhotoBacklogItem[]>
+  uploadReceipts: (files: File[]) => Promise<InboxItem[]>
   retryBacklogItem: (id: string) => Promise<void>
 }
 
@@ -39,11 +40,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [categories, setCategories] = useState<string[]>(config.presetCategories)
-  const [pendingBacklog, setPendingBacklog] = useState<PhotoBacklogItem[]>([])
+  const [pendingBacklog, setPendingBacklog] = useState<InboxItem[]>([])
   const [pendingCount, setPendingCount] = useState(0)
+  const [oldestPendingCreatedAt, setOldestPendingCreatedAt] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const [dataVersion, setDataVersion] = useState(0)
-  const [reviewItem, setReviewItem] = useState<PhotoBacklogItem | null>(null)
+  const [reviewItem, setReviewItem] = useState<InboxItem | null>(null)
   const [manualModalOpen, setManualModalOpen] = useState(false)
 
   const prevStatusMapRef = useRef<Map<string, string>>(new Map())
@@ -67,9 +69,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const retryBacklogItem = useCallback(
     async (id: string) => {
       try {
-        const { backlog_item } = await api.retryBacklogItem(id)
-        setPendingBacklog((prev) => prev.map((it) => (it.id === id ? backlog_item : it)))
-        setReviewItem((curr) => (curr && curr.id === id ? backlog_item : curr))
+        const { inbox_item } = await api.retryInboxItem(id)
+        setPendingBacklog((prev) => prev.map((it) => (it.id === id ? inbox_item : it)))
+        setReviewItem((curr) => (curr && curr.id === id ? inbox_item : curr))
         prevStatusMapRef.current.set(id, 'processing')
         addToast('Retrying receipt parsing…', { variant: 'info' })
       } catch (err) {
@@ -83,17 +85,16 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const refreshBacklog = useCallback(async () => {
     if (!user) return []
-    const { items, pending_count } = await api.listBacklog('pending')
+    const { items, pending_count, oldest_pending_created_at } = await api.listInbox('pending', 'all')
     setPendingBacklog(items)
     setPendingCount(pending_count)
+    setOldestPendingCreatedAt(oldest_pending_created_at)
 
-    // Keep open review modal synced with live parse status
     setReviewItem((curr) => {
       if (!curr) return null
       return items.find((i) => i.id === curr.id) ?? null
     })
 
-    // Detect processing -> ready / failed transitions for non-blocking toasts
     const nextMap = new Map<string, string>()
     for (const item of items) {
       const status = item.llm_result?.parse_status ?? 'ready'
@@ -103,7 +104,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         const isLow = item.llm_result?.confidence === 'low'
         addToast(
           isLow
-            ? 'Receipt parsed with low confidence — review manually in Backlog.'
+            ? 'Receipt parsed with low confidence — review manually in Inbox.'
             : 'Receipt parsed and ready to confirm!',
           {
             variant: isLow ? 'info' : 'success',
@@ -115,7 +116,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         )
       } else if (prev === 'processing' && status === 'failed') {
         addToast(
-          item.llm_result?.error || 'Could not parse receipt — photo saved in Backlog.',
+          item.llm_result?.error || 'Could not parse receipt — photo saved in Inbox.',
           {
             variant: 'error',
             action: {
@@ -139,6 +140,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       setCategories(config.presetCategories)
       setPendingBacklog([])
       setPendingCount(0)
+      setOldestPendingCreatedAt(null)
       setReviewItem(null)
       setManualModalOpen(false)
       prevStatusMapRef.current.clear()
@@ -148,7 +150,6 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     void Promise.all([refreshWallets(), refreshCategories(), refreshBacklog()]).catch(() => {})
   }, [user, config.presetCategories, refreshWallets, refreshCategories, refreshBacklog])
 
-  // Poll every 2s while any pending backlog photo is still processing
   const hasProcessing = pendingBacklog.some(
     (item) => item.llm_result?.parse_status === 'processing',
   )
@@ -207,6 +208,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         categories,
         pendingBacklog,
         pendingCount,
+        oldestPendingCreatedAt,
         uploading,
         dataVersion,
         reviewItem,

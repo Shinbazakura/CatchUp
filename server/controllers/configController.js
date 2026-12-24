@@ -9,5 +9,7 @@ export function getPublicConfig(_req, res) {
     allowRegistration: config.allowRegistration,
     llmConfigured: config.llmConfigured,
     presetCategories: PRESET_CATEGORIES,
+    nudgeStaleHours: config.nudgeStaleHours,
+    webhookConfigured: Boolean(config.nudgeWebhookUrl),
   })
 }

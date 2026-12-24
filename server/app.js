@@ -17,11 +17,14 @@ export function createApp() {
       credentials: false,
     }),
   )
+
+  // Allow up to 16 MB on /mcp for base64 receipt image submissions (10 MB raw ~ 13.4 MB base64)
+  app.use('/mcp', express.json({ limit: '16mb' }))
   app.use(express.json({ limit: '2mb' }))
 
   app.use('/api', apiRouter)
 
-  // Stateless Streamable HTTP MCP server endpoint (read-only)
+  // Stateless Streamable HTTP MCP server endpoint (v2: read + scoped human-in-the-loop drafts)
   app.post('/mcp', requireMcpAuth, handleMcpPost)
   app.get('/mcp', requireMcpAuth, handleMcpMethodNotAllowed)
   app.delete('/mcp', requireMcpAuth, handleMcpMethodNotAllowed)
@@ -48,6 +51,9 @@ export function createApp() {
     console.error('Unhandled server error:', err)
     if (err?.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'Invalid JSON request body' })
+    }
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request payload too large' })
     }
     return res.status(500).json({ error: 'Internal server error' })
   })

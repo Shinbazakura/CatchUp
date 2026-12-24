@@ -1,5 +1,5 @@
 import { getConfig } from '../config/env.js'
-import * as photoBacklogModel from '../models/photoBacklogModel.js'
+import * as reviewInboxModel from '../models/reviewInboxModel.js'
 import { extractReceiptFromImage } from './llmService.js'
 
 const queue = []
@@ -15,22 +15,21 @@ function notifyIfIdle() {
   }
 }
 
-async function processItem(backlogId) {
+async function processItem(inboxId) {
   try {
-    const item = photoBacklogModel.findById(backlogId)
-    if (!item || item.status !== 'pending') return
+    const item = reviewInboxModel.findById(inboxId)
+    if (!item || item.status !== 'pending' || !item.image_url) return
 
     const result = await extractReceiptFromImage(item.image_url)
 
-    // Re-check status in case the user discarded or manually confirmed while LLM was running
-    const latest = photoBacklogModel.findById(backlogId)
+    const latest = reviewInboxModel.findById(inboxId)
     if (!latest || latest.status !== 'pending') return
 
-    photoBacklogModel.updateLlmResult(backlogId, result)
+    reviewInboxModel.updateLlmResult(inboxId, result)
   } catch (err) {
-    const latest = photoBacklogModel.findById(backlogId)
+    const latest = reviewInboxModel.findById(inboxId)
     if (latest && latest.status === 'pending') {
-      photoBacklogModel.updateLlmResult(backlogId, {
+      reviewInboxModel.updateLlmResult(inboxId, {
         parse_status: 'failed',
         confidence: null,
         extracted: null,
@@ -55,15 +54,15 @@ function drainQueue() {
   }
 }
 
-export function enqueueBacklogItem(backlogId) {
-  photoBacklogModel.updateLlmResult(backlogId, {
+export function enqueueBacklogItem(inboxId) {
+  reviewInboxModel.updateLlmResult(inboxId, {
     parse_status: 'processing',
     confidence: null,
     extracted: null,
     error: null,
   })
-  if (!queue.includes(backlogId)) {
-    queue.push(backlogId)
+  if (!queue.includes(inboxId)) {
+    queue.push(inboxId)
   }
   setImmediate(drainQueue)
 }

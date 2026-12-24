@@ -22,5 +22,7 @@ export function requireMcpAuth(req, res, next) {
 
   req.user = match.user
   req.apiTokenId = match.tokenId
+  req.apiTokenLabel = match.tokenLabel
+  req.apiTokenScope = match.scope || 'read_only'
   return next()
 }

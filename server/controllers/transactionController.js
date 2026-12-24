@@ -2,19 +2,40 @@ import { PRESET_CATEGORIES, TRANSACTION_TYPES } from '../config/constants.js'
 import * as transactionModel from '../models/transactionModel.js'
 import * as walletModel from '../models/walletModel.js'
 import { deleteUploadIfUnused } from '../services/fileService.js'
+import { getTodayDateString, processDueRecurringRules } from '../services/schedulerService.js'
 
-function getTodayDateString() {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+function csvEscapeCell(val, { protectFormula = false } = {}) {
+  if (val === null || val === undefined) return ''
+  let str = String(val)
+  if (protectFormula && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`
+  }
+  return str
 }
 
-export function validateTransactionPayload(body, userId, { partial = false } = {}) {
+export function validateTransactionPayload(body, userId, { partial = false, existing = null } = {}) {
   const errors = []
   const cleaned = {}
 
+  const effectiveType =
+    Object.prototype.hasOwnProperty.call(body, 'type')
+      ? typeof body?.type === 'string'
+        ? body.type.trim().toLowerCase()
+        : ''
+      : existing?.type || ''
+
+  if (!partial || Object.prototype.hasOwnProperty.call(body, 'type')) {
+    if (!TRANSACTION_TYPES.includes(effectiveType)) {
+      errors.push('Type must be "expense", "income", or "transfer"')
+    } else {
+      cleaned.type = effectiveType
+    }
+  }
+
+  let effectiveWalletId = existing?.wallet_id || ''
   if (!partial || Object.prototype.hasOwnProperty.call(body, 'wallet_id')) {
     const walletId = typeof body?.wallet_id === 'string' ? body.wallet_id.trim() : ''
     if (!walletId) {
@@ -25,16 +46,58 @@ export function validateTransactionPayload(body, userId, { partial = false } = {
         errors.push('Selected wallet was not found')
       } else {
         cleaned.wallet_id = wallet.id
+        effectiveWalletId = wallet.id
       }
     }
   }
 
-  if (!partial || Object.prototype.hasOwnProperty.call(body, 'type')) {
-    const type = typeof body?.type === 'string' ? body.type.trim().toLowerCase() : ''
-    if (!TRANSACTION_TYPES.includes(type)) {
-      errors.push('Type must be either "expense" or "income"')
+  if (effectiveType === 'transfer') {
+    const hasToWallet = Object.prototype.hasOwnProperty.call(body, 'to_wallet_id')
+    const rawToWallet = hasToWallet
+      ? typeof body?.to_wallet_id === 'string'
+        ? body.to_wallet_id.trim()
+        : ''
+      : existing?.to_wallet_id || ''
+
+    if (!rawToWallet) {
+      errors.push('Destination wallet is required for transfers')
+    } else if (rawToWallet === effectiveWalletId) {
+      errors.push('Source and destination wallets must be different')
     } else {
-      cleaned.type = type
+      const destWallet = walletModel.findByIdForUser(rawToWallet, userId)
+      if (!destWallet) {
+        errors.push('Destination wallet was not found')
+      } else if (!partial || hasToWallet || cleaned.type === 'transfer') {
+        cleaned.to_wallet_id = destWallet.id
+      }
+    }
+
+    if (!partial || Object.prototype.hasOwnProperty.call(body, 'transfer_fee')) {
+      const rawFee = body?.transfer_fee
+      if (rawFee === undefined || rawFee === null || rawFee === '') {
+        cleaned.transfer_fee = 0
+      } else {
+        const fee = typeof rawFee === 'number' ? rawFee : Number(rawFee)
+        if (!Number.isFinite(fee) || fee < 0) {
+          errors.push('Transfer fee must be 0 or greater')
+        } else {
+          cleaned.transfer_fee = Math.round(fee * 100) / 100
+        }
+      }
+    }
+  } else if (TRANSACTION_TYPES.includes(effectiveType)) {
+    if (body?.to_wallet_id) {
+      errors.push('Destination wallet is only valid for transfers')
+    }
+    if (body?.transfer_fee !== undefined && body?.transfer_fee !== null && body?.transfer_fee !== '') {
+      const feeVal = Number(body.transfer_fee)
+      if (!Number.isFinite(feeVal) || feeVal !== 0) {
+        errors.push('Transfer fee is only valid for transfers')
+      }
+    }
+    if (!partial || Object.prototype.hasOwnProperty.call(body, 'type')) {
+      cleaned.to_wallet_id = null
+      cleaned.transfer_fee = 0
     }
   }
 
@@ -53,7 +116,11 @@ export function validateTransactionPayload(body, userId, { partial = false } = {
     }
   }
 
-  if (!partial || Object.prototype.hasOwnProperty.call(body, 'category')) {
+  if (effectiveType === 'transfer') {
+    if (!partial || Object.prototype.hasOwnProperty.call(body, 'type')) {
+      cleaned.category = 'Transfer'
+    }
+  } else if (!partial || Object.prototype.hasOwnProperty.call(body, 'category')) {
     const rawCat = typeof body?.category === 'string' ? body.category.trim() : ''
     if (rawCat.length > 60) {
       errors.push('Category must be 60 characters or fewer')
@@ -100,19 +167,65 @@ export function validateTransactionPayload(body, userId, { partial = false } = {
   return { errors, cleaned }
 }
 
-export function listTransactions(req, res) {
-  const { wallet_id, category, type, date_from, date_to, search, limit, offset } = req.query
-  const result = transactionModel.listByUser(req.user.id, {
+function parseListFilters(query) {
+  const { wallet_id, category, type, date_from, date_to, search, limit, offset, include_adjustments } =
+    query
+  return {
     wallet_id: typeof wallet_id === 'string' ? wallet_id : undefined,
     category: typeof category === 'string' ? category : undefined,
     type: typeof type === 'string' ? type : undefined,
     date_from: typeof date_from === 'string' ? date_from : undefined,
     date_to: typeof date_to === 'string' ? date_to : undefined,
     search: typeof search === 'string' ? search : undefined,
+    include_adjustments:
+      include_adjustments === 'false' || include_adjustments === '0' ? false : true,
     limit,
     offset,
-  })
+  }
+}
+
+export function listTransactions(req, res) {
+  processDueRecurringRules({ userId: req.user.id })
+  const result = transactionModel.listByUser(req.user.id, parseListFilters(req.query))
   return res.json(result)
+}
+
+export function exportTransactionsCsv(req, res) {
+  processDueRecurringRules({ userId: req.user.id })
+  const rows = transactionModel.listAllForExport(req.user.id, parseListFilters(req.query))
+
+  const header = [
+    'date',
+    'type',
+    'wallet',
+    'to_wallet',
+    'category',
+    'amount',
+    'transfer_fee',
+    'is_adjustment',
+    'note',
+  ].join(',')
+
+  const lines = rows.map((tx) =>
+    [
+      csvEscapeCell(tx.date),
+      csvEscapeCell(tx.type),
+      csvEscapeCell(tx.wallet_label, { protectFormula: true }),
+      csvEscapeCell(tx.to_wallet_label || '', { protectFormula: true }),
+      csvEscapeCell(tx.category, { protectFormula: true }),
+      csvEscapeCell(tx.amount),
+      csvEscapeCell(tx.transfer_fee || 0),
+      csvEscapeCell(tx.is_adjustment ? 'true' : 'false'),
+      csvEscapeCell(tx.note || '', { protectFormula: true }),
+    ].join(','),
+  )
+
+  const csvContent = `\uFEFF${[header, ...lines].join('\r\n')}\r\n`
+  const today = getTodayDateString()
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+  res.setHeader('Content-Disposition', `attachment; filename="catchup-transactions-${today}.csv"`)
+  return res.send(csvContent)
 }
 
 export function listCategories(req, res) {
@@ -150,8 +263,10 @@ export function createTransaction(req, res) {
   const transaction = transactionModel.createTransaction({
     userId: req.user.id,
     walletId: cleaned.wallet_id,
+    toWalletId: cleaned.to_wallet_id ?? null,
     type: cleaned.type,
     amount: cleaned.amount,
+    transferFee: cleaned.transfer_fee ?? 0,
     category: cleaned.category,
     note: cleaned.note,
     date: cleaned.date,
@@ -167,6 +282,7 @@ export function updateTransaction(req, res) {
 
   const { errors, cleaned } = validateTransactionPayload(req.body || {}, req.user.id, {
     partial: true,
+    existing,
   })
   if (errors.length > 0) {
     return res.status(400).json({ error: errors[0], errors })

@@ -7,7 +7,8 @@ const router = Router()
 router.use(requireAuth)
 router.get('/', walletController.listWallets)
 router.post('/', walletController.createWallet)
-router.patch('/:id', walletController.renameWallet)
+router.patch('/:id', walletController.updateWallet)
+router.post('/:id/reconcile', walletController.reconcileWallet)
 router.delete('/:id', walletController.deleteWallet)
 
 export default router

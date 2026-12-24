@@ -1,3 +1,4 @@
+import { TOKEN_SCOPES } from '../config/constants.js'
 import * as apiTokenModel from '../models/apiTokenModel.js'
 
 export function listTokens(req, res) {
@@ -14,7 +15,17 @@ export function createToken(req, res) {
     return res.status(400).json({ error: 'Token label must be 60 characters or fewer' })
   }
 
-  const { token, rawToken } = apiTokenModel.createToken({ userId: req.user.id, label })
+  const rawScope =
+    typeof req.body?.scope === 'string' ? req.body.scope.trim().toLowerCase() : 'read_only'
+  if (!TOKEN_SCOPES.includes(rawScope)) {
+    return res.status(400).json({ error: 'Token scope must be "read_only" or "read_and_draft"' })
+  }
+
+  const { token, rawToken } = apiTokenModel.createToken({
+    userId: req.user.id,
+    label,
+    scope: rawScope,
+  })
   return res.status(201).json({ token, raw_token: rawToken })
 }
 

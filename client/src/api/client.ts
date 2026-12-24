@@ -1,12 +1,19 @@
 import { getFilenameFromImageUrl } from '../lib/format'
 import type {
+  AnalyticsOverview,
   ApiToken,
   AppConfig,
-  BacklogStatus,
-  PhotoBacklogItem,
+  BudgetStatusResponse,
+  InboxItem,
+  InboxSource,
+  InboxStatus,
+  RecurringRule,
+  RecurringRulePayload,
+  TokenScope,
   Transaction,
   TransactionFilters,
   TransactionPayload,
+  TrendPoint,
   User,
   Wallet,
 } from '../types'
@@ -95,6 +102,52 @@ async function request<T>(path: string, options: RequestInit = {}, skipAuthRedir
   return parsed as T
 }
 
+async function downloadBlob(path: string, fallbackFilename: string): Promise<void> {
+  const token = getStoredToken()
+  const headers = new Headers()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+
+  const res = await fetch(path, { headers })
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`
+    try {
+      const json = (await res.json()) as { error?: string }
+      if (json.error) msg = json.error
+    } catch {
+      // ignore
+    }
+    throw new ApiError(msg, res.status)
+  }
+
+  const disposition = res.headers.get('content-disposition') || ''
+  const match = disposition.match(/filename="([^"]+)"/)
+  const filename = match?.[1] || fallbackFilename
+
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function buildTransactionParams(filters: TransactionFilters = {}): string {
+  const params = new URLSearchParams()
+  if (filters.wallet_id) params.set('wallet_id', filters.wallet_id)
+  if (filters.category) params.set('category', filters.category)
+  if (filters.type) params.set('type', filters.type)
+  if (filters.date_from) params.set('date_from', filters.date_from)
+  if (filters.date_to) params.set('date_to', filters.date_to)
+  if (filters.search) params.set('search', filters.search)
+  if (filters.include_adjustments === false) params.set('include_adjustments', 'false')
+  if (filters.limit !== undefined) params.set('limit', String(filters.limit))
+  if (filters.offset !== undefined) params.set('offset', String(filters.offset))
+  return params.toString()
+}
+
 export const api = {
   getConfig: () => request<AppConfig>('/api/config', {}, true),
 
@@ -116,17 +169,29 @@ export const api = {
 
   listWallets: () => request<{ wallets: Wallet[] }>('/api/wallets'),
 
-  createWallet: (label: string) =>
+  createWallet: (label: string, initial_balance = 0) =>
     request<{ wallet: Wallet }>('/api/wallets', {
       method: 'POST',
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({ label, initial_balance }),
     }),
 
-  renameWallet: (id: string, label: string) =>
+  updateWallet: (id: string, payload: { label?: string; initial_balance?: number }) =>
     request<{ wallet: Wallet }>(`/api/wallets/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ label }),
+      body: JSON.stringify(payload),
     }),
+
+  reconcileWallet: (
+    id: string,
+    payload: { actual_balance: number; date?: string; note?: string },
+  ) =>
+    request<{ wallet: Wallet; adjustment_transaction: Transaction | null; difference: number }>(
+      `/api/wallets/${encodeURIComponent(id)}/reconcile`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   deleteWallet: (id: string) =>
     request<{ deleted: boolean; id: string }>(`/api/wallets/${encodeURIComponent(id)}`, {
@@ -134,18 +199,17 @@ export const api = {
     }),
 
   listTransactions: (filters: TransactionFilters = {}) => {
-    const params = new URLSearchParams()
-    if (filters.wallet_id) params.set('wallet_id', filters.wallet_id)
-    if (filters.category) params.set('category', filters.category)
-    if (filters.type) params.set('type', filters.type)
-    if (filters.date_from) params.set('date_from', filters.date_from)
-    if (filters.date_to) params.set('date_to', filters.date_to)
-    if (filters.search) params.set('search', filters.search)
-    if (filters.limit !== undefined) params.set('limit', String(filters.limit))
-    if (filters.offset !== undefined) params.set('offset', String(filters.offset))
-    const query = params.toString()
+    const query = buildTransactionParams(filters)
     return request<{ items: Transaction[]; total: number; limit: number; offset: number }>(
       `/api/transactions${query ? `?${query}` : ''}`,
+    )
+  },
+
+  exportTransactionsCsv: (filters: TransactionFilters = {}) => {
+    const query = buildTransactionParams({ ...filters, limit: undefined, offset: undefined })
+    return downloadBlob(
+      `/api/transactions/export${query ? `?${query}` : ''}`,
+      'catchup-transactions.csv',
     )
   },
 
@@ -176,37 +240,39 @@ export const api = {
     for (const file of files) {
       formData.append('photos', file)
     }
-    return request<{ items: PhotoBacklogItem[]; item: PhotoBacklogItem }>('/api/photos', {
+    return request<{ items: InboxItem[]; item: InboxItem }>('/api/photos', {
       method: 'POST',
       body: formData,
     })
   },
 
-  listBacklog: (status: BacklogStatus | 'all' = 'pending') =>
-    request<{ items: PhotoBacklogItem[]; pending_count: number }>(
-      `/api/photos/backlog?status=${encodeURIComponent(status)}`,
+  listInbox: (status: InboxStatus | 'all' = 'pending', source: InboxSource | 'all' = 'all') =>
+    request<{
+      items: InboxItem[]
+      pending_count: number
+      oldest_pending_created_at: string | null
+    }>(
+      `/api/inbox?status=${encodeURIComponent(status)}&source=${encodeURIComponent(source)}`,
     ),
 
-  confirmBacklogItem: (id: string, payload: TransactionPayload) =>
-    request<{ transaction: Transaction; backlog_item: PhotoBacklogItem }>(
-      `/api/photos/backlog/${encodeURIComponent(id)}/confirm`,
+  confirmInboxItem: (id: string, payload: TransactionPayload) =>
+    request<{ transaction: Transaction; inbox_item: InboxItem }>(
+      `/api/inbox/${encodeURIComponent(id)}/confirm`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
       },
     ),
 
-  discardBacklogItem: (id: string) =>
-    request<{ backlog_item: PhotoBacklogItem }>(
-      `/api/photos/backlog/${encodeURIComponent(id)}/discard`,
-      { method: 'POST' },
-    ),
+  discardInboxItem: (id: string) =>
+    request<{ inbox_item: InboxItem }>(`/api/inbox/${encodeURIComponent(id)}/discard`, {
+      method: 'POST',
+    }),
 
-  retryBacklogItem: (id: string) =>
-    request<{ backlog_item: PhotoBacklogItem }>(
-      `/api/photos/backlog/${encodeURIComponent(id)}/retry`,
-      { method: 'POST' },
-    ),
+  retryInboxItem: (id: string) =>
+    request<{ inbox_item: InboxItem }>(`/api/inbox/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    }),
 
   fetchReceiptImageBlob: async (imageUrl: string, signal?: AbortSignal): Promise<string> => {
     const filename = getFilenameFromImageUrl(imageUrl)
@@ -226,16 +292,93 @@ export const api = {
     return URL.createObjectURL(blob)
   },
 
+  getAnalyticsOverview: (params: {
+    month: string
+    wallet_id?: string
+    include_adjustments?: boolean
+  }) => {
+    const qs = new URLSearchParams({ month: params.month })
+    if (params.wallet_id) qs.set('wallet_id', params.wallet_id)
+    if (params.include_adjustments === false) qs.set('include_adjustments', 'false')
+    return request<AnalyticsOverview>(`/api/analytics/overview?${qs.toString()}`)
+  },
+
+  getAnalyticsTrend: (params: {
+    months?: number
+    wallet_id?: string
+    include_adjustments?: boolean
+    end_month?: string
+  }) => {
+    const qs = new URLSearchParams()
+    if (params.months) qs.set('months', String(params.months))
+    if (params.wallet_id) qs.set('wallet_id', params.wallet_id)
+    if (params.end_month) qs.set('end_month', params.end_month)
+    if (params.include_adjustments === false) qs.set('include_adjustments', 'false')
+    return request<{ months: number; series: TrendPoint[] }>(
+      `/api/analytics/trend?${qs.toString()}`,
+    )
+  },
+
+  listBudgets: (params: { month?: string; wallet_id?: string; include_adjustments?: boolean }) => {
+    const qs = new URLSearchParams()
+    if (params.month) qs.set('month', params.month)
+    if (params.wallet_id) qs.set('wallet_id', params.wallet_id)
+    if (params.include_adjustments === false) qs.set('include_adjustments', 'false')
+    return request<BudgetStatusResponse>(`/api/budgets?${qs.toString()}`)
+  },
+
+  upsertBudget: (category: string | null, monthly_limit: number) =>
+    request<{ budget: { id: string; category: string | null; monthly_limit: number } }>(
+      '/api/budgets',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ category, monthly_limit }),
+      },
+    ),
+
+  deleteBudget: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/budgets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  listRecurringRules: () => request<{ rules: RecurringRule[] }>('/api/recurring'),
+
+  createRecurringRule: (payload: RecurringRulePayload) =>
+    request<{ rule: RecurringRule }>('/api/recurring', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRecurringRule: (id: string, payload: Partial<RecurringRulePayload>) =>
+    request<{ rule: RecurringRule }>(`/api/recurring/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteRecurringRule: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/recurring/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  runRecurringRuleNow: (id: string) =>
+    request<{
+      rule: RecurringRule
+      transaction: Transaction | null
+      inbox_item: InboxItem | null
+    }>(`/api/recurring/${encodeURIComponent(id)}/run-now`, { method: 'POST' }),
+
   listTokens: () => request<{ tokens: ApiToken[] }>('/api/tokens'),
 
-  createToken: (label: string) =>
+  createToken: (label: string, scope: TokenScope = 'read_only') =>
     request<{ token: ApiToken; raw_token: string }>('/api/tokens', {
       method: 'POST',
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({ label, scope }),
     }),
 
   revokeToken: (id: string) =>
     request<{ deleted: boolean; id: string }>(`/api/tokens/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  downloadDbBackup: () => downloadBlob('/api/backup/db', 'catchup-backup.db'),
 }

@@ -412,10 +412,15 @@ describe('CatchUp v1 API & MCP Integration Suite', () => {
     assert.equal(toolsList.status, 200)
     const toolNames = toolsList.data.result.tools.map((t) => t.name).sort()
     assert.deepEqual(toolNames, [
+      'get_budget_status',
       'get_summary',
       'get_transaction',
+      'list_recurring_rules',
+      'list_review_inbox',
       'list_transactions',
       'list_wallets',
+      'submit_receipt_photo_draft',
+      'submit_transaction_draft',
     ])
 
     // Call list_wallets via MCP

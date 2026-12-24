@@ -1,11 +1,12 @@
 import fs from 'fs'
-import { BACKLOG_STATUSES } from '../config/constants.js'
+import { INBOX_SOURCES, INBOX_STATUSES } from '../config/constants.js'
 import { getDB } from '../config/db.js'
-import * as photoBacklogModel from '../models/photoBacklogModel.js'
+import * as reviewInboxModel from '../models/reviewInboxModel.js'
 import * as transactionModel from '../models/transactionModel.js'
 import * as walletModel from '../models/walletModel.js'
 import { enqueueBacklogItem } from '../services/backlogWorker.js'
 import { deleteUploadIfUnused, getSafeUploadPath, toImageUrl } from '../services/fileService.js'
+import { processDueRecurringRules } from '../services/schedulerService.js'
 import { validateTransactionPayload } from './transactionController.js'
 
 export function uploadPhotos(req, res) {
@@ -17,8 +18,9 @@ export function uploadPhotos(req, res) {
   const created = []
   for (const file of files) {
     const imageUrl = toImageUrl(file.filename)
-    const item = photoBacklogModel.createBacklogItem({
+    const item = reviewInboxModel.createInboxItem({
       userId: req.user.id,
+      source: 'photo',
       imageUrl,
       llmResult: {
         parse_status: 'processing',
@@ -28,7 +30,7 @@ export function uploadPhotos(req, res) {
       },
     })
     enqueueBacklogItem(item.id)
-    created.push(photoBacklogModel.findByIdForUser(item.id, req.user.id))
+    created.push(reviewInboxModel.findByIdForUser(item.id, req.user.id))
   }
 
   return res.status(201).json({
@@ -37,29 +39,37 @@ export function uploadPhotos(req, res) {
   })
 }
 
-export function listBacklog(req, res) {
+export function listInbox(req, res) {
+  processDueRecurringRules({ userId: req.user.id })
   const rawStatus = typeof req.query?.status === 'string' ? req.query.status.trim() : 'pending'
   const status =
-    rawStatus === 'all' || BACKLOG_STATUSES.includes(rawStatus) ? rawStatus : 'pending'
+    rawStatus === 'all' || INBOX_STATUSES.includes(rawStatus) ? rawStatus : 'pending'
 
-  const items = photoBacklogModel.listByUser(req.user.id, { status })
-  const pending_count = photoBacklogModel.countPendingByUser(req.user.id)
-  return res.json({ items, pending_count })
+  const rawSource = typeof req.query?.source === 'string' ? req.query.source.trim() : 'all'
+  const source =
+    rawSource === 'all' || INBOX_SOURCES.includes(rawSource) ? rawSource : 'all'
+
+  const items = reviewInboxModel.listByUser(req.user.id, { status, source })
+  const pending_count = reviewInboxModel.countPendingByUser(req.user.id)
+  const oldest_pending_created_at = reviewInboxModel.getOldestPendingCreatedAt(req.user.id)
+  return res.json({ items, pending_count, oldest_pending_created_at })
 }
 
-export function confirmBacklogItem(req, res) {
+export const listBacklog = listInbox
+
+export function confirmInboxItem(req, res) {
   const { id } = req.params
-  const existing = photoBacklogModel.findByIdForUser(id, req.user.id)
+  const existing = reviewInboxModel.findByIdForUser(id, req.user.id)
   if (!existing) {
-    return res.status(404).json({ error: 'Backlog photo not found' })
+    return res.status(404).json({ error: 'Review inbox item not found' })
   }
   if (existing.status !== 'pending') {
-    return res.status(409).json({ error: `Backlog photo is already ${existing.status}` })
+    return res.status(409).json({ error: `Inbox item is already ${existing.status}` })
   }
 
   const wallets = walletModel.listByUser(req.user.id)
   if (wallets.length === 0) {
-    return res.status(400).json({ error: 'Create at least one wallet before confirming a receipt' })
+    return res.status(400).json({ error: 'Create at least one wallet before confirming an entry' })
   }
 
   const { errors, cleaned } = validateTransactionPayload(req.body || {}, req.user.id, {
@@ -74,61 +84,79 @@ export function confirmBacklogItem(req, res) {
     const transaction = transactionModel.createTransaction({
       userId: req.user.id,
       walletId: cleaned.wallet_id,
+      toWalletId: cleaned.to_wallet_id ?? null,
       type: cleaned.type,
       amount: cleaned.amount,
+      transferFee: cleaned.transfer_fee ?? 0,
       category: cleaned.category,
       note: cleaned.note,
       imageUrl: existing.image_url,
       date: cleaned.date,
+      recurringRuleId: existing.recurring_rule_id || null,
     })
 
-    const backlogItem = photoBacklogModel.markConfirmed(existing.id, req.user.id, transaction.id)
-    if (!backlogItem) {
+    const inboxItem = reviewInboxModel.markConfirmed(existing.id, req.user.id, transaction.id)
+    if (!inboxItem) {
       throw new Error('CONFLICT')
     }
-    return { transaction, backlogItem }
+    return { transaction, inboxItem }
   })
 
   try {
-    const { transaction, backlogItem } = confirmTx()
-    return res.status(201).json({ transaction, backlog_item: backlogItem })
+    const { transaction, inboxItem } = confirmTx()
+    return res.status(201).json({
+      transaction,
+      inbox_item: inboxItem,
+      backlog_item: inboxItem,
+    })
   } catch (err) {
     if (err.message === 'CONFLICT') {
-      return res.status(409).json({ error: 'Backlog photo was already processed' })
+      return res.status(409).json({ error: 'Inbox item was already processed' })
     }
     throw err
   }
 }
 
-export function discardBacklogItem(req, res) {
+export const confirmBacklogItem = confirmInboxItem
+
+export function discardInboxItem(req, res) {
   const { id } = req.params
-  const existing = photoBacklogModel.findByIdForUser(id, req.user.id)
+  const existing = reviewInboxModel.findByIdForUser(id, req.user.id)
   if (!existing) {
-    return res.status(404).json({ error: 'Backlog photo not found' })
+    return res.status(404).json({ error: 'Review inbox item not found' })
   }
   if (existing.status !== 'pending') {
-    return res.status(409).json({ error: `Backlog photo is already ${existing.status}` })
+    return res.status(409).json({ error: `Inbox item is already ${existing.status}` })
   }
 
-  const discarded = photoBacklogModel.markDiscarded(id, req.user.id)
-  deleteUploadIfUnused(existing.image_url)
-  return res.json({ backlog_item: discarded })
+  const discarded = reviewInboxModel.markDiscarded(id, req.user.id)
+  if (existing.image_url) {
+    deleteUploadIfUnused(existing.image_url)
+  }
+  return res.json({ inbox_item: discarded, backlog_item: discarded })
 }
 
-export function retryBacklogItem(req, res) {
+export const discardBacklogItem = discardInboxItem
+
+export function retryInboxItem(req, res) {
   const { id } = req.params
-  const existing = photoBacklogModel.findByIdForUser(id, req.user.id)
+  const existing = reviewInboxModel.findByIdForUser(id, req.user.id)
   if (!existing) {
-    return res.status(404).json({ error: 'Backlog photo not found' })
+    return res.status(404).json({ error: 'Review inbox item not found' })
   }
   if (existing.status !== 'pending') {
-    return res.status(409).json({ error: `Cannot retry a ${existing.status} backlog photo` })
+    return res.status(409).json({ error: `Cannot retry a ${existing.status} inbox item` })
+  }
+  if (!existing.image_url) {
+    return res.status(400).json({ error: 'Only photo-backed inbox items can be retried with LLM' })
   }
 
   enqueueBacklogItem(existing.id)
-  const updated = photoBacklogModel.findByIdForUser(existing.id, req.user.id)
-  return res.json({ backlog_item: updated })
+  const updated = reviewInboxModel.findByIdForUser(existing.id, req.user.id)
+  return res.json({ inbox_item: updated, backlog_item: updated })
 }
+
+export const retryBacklogItem = retryInboxItem
 
 export function serveUploadedImage(req, res) {
   const { filename } = req.params
@@ -138,10 +166,10 @@ export function serveUploadedImage(req, res) {
   }
 
   const imageUrl = toImageUrl(filename)
-  const ownedInBacklog = photoBacklogModel.findByImageUrlForUser(imageUrl, req.user.id)
+  const ownedInInbox = reviewInboxModel.findByImageUrlForUser(imageUrl, req.user.id)
   const ownedInTx = transactionModel.findByImageUrlForUser(imageUrl, req.user.id)
 
-  if (!ownedInBacklog && !ownedInTx) {
+  if (!ownedInInbox && !ownedInTx) {
     return res.status(404).json({ error: 'Receipt image not found' })
   }
 
