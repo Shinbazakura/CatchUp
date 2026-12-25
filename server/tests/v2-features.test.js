@@ -67,7 +67,7 @@ async function mcpRpc(token, payload) {
 }
 
 describe('CatchUp v2 Migration, Transfers, Analytics, Recurring, MCP v2 & Export Suite', () => {
-  test('in-place v1 -> v2 SQLite migration preserves all data and passes foreign_key_check', () => {
+  test('in-place v1 -> v3 SQLite migration preserves all data and passes foreign_key_check', async () => {
     const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'catchup-mig-'))
     const v1DbPath = path.join(migDir, 'v1.db')
 
@@ -131,29 +131,32 @@ describe('CatchUp v2 Migration, Transfers, Analytics, Recurring, MCP v2 & Export
       `)
       rawDb.close()
 
-      // Run v2 initDB -> triggers versioned migrations 1..4
-      const upgraded = initDB(v1DbPath)
+      // Run v3 initDB -> triggers cross-dialect Knex upgrade from v1 SQLite
+      const upgraded = await initDB(v1DbPath)
 
-      const wallet = upgraded.prepare('SELECT * FROM wallets WHERE id = ?').get('w1')
-      assert.equal(wallet.initial_balance, 0)
+      const wallet = await upgraded('wallets').where({ id: 'w1' }).first()
+      assert.equal(Number(wallet.initial_balance), 0)
 
-      const tx = upgraded.prepare('SELECT * FROM transactions WHERE id = ?').get('t1')
-      assert.equal(tx.amount, 35000)
+      const user = await upgraded('users').where({ id: 'u1' }).first()
+      assert.equal(user.username_lower, 'legacy_user')
+
+      const tx = await upgraded('transactions').where({ id: 't1' }).first()
+      assert.equal(Number(tx.amount), 35000)
       assert.equal(tx.to_wallet_id, null)
-      assert.equal(tx.transfer_fee, 0)
-      assert.equal(tx.is_adjustment, 0)
+      assert.equal(Number(tx.transfer_fee), 0)
+      assert.equal(Boolean(tx.is_adjustment), false)
 
-      const inbox = upgraded.prepare('SELECT * FROM review_inbox WHERE id = ?').get('p1')
+      const inbox = await upgraded('review_inbox').where({ id: 'p1' }).first()
       assert.equal(inbox.source, 'photo')
       assert.equal(inbox.image_url, 'uploads/old-receipt.jpg')
 
-      const tok = upgraded.prepare('SELECT * FROM api_tokens WHERE id = ?').get('tok1')
+      const tok = await upgraded('api_tokens').where({ id: 'tok1' }).first()
       assert.equal(tok.scope, 'read_only')
 
-      const fkErrors = upgraded.pragma('foreign_key_check')
+      const fkErrors = await upgraded.raw('PRAGMA foreign_key_check')
       assert.equal(fkErrors.length, 0)
 
-      closeDB()
+      await closeDB()
     } finally {
       fs.rmSync(migDir, { recursive: true, force: true })
     }
@@ -181,7 +184,7 @@ describe('CatchUp v2 Migration, Transfers, Analytics, Recurring, MCP v2 & Export
       process.env.BACKLOG_NUDGE_WEBHOOK_URL = ''
 
       fs.mkdirSync(process.env.UPLOADS_DIR, { recursive: true })
-      initDB(process.env.DB_PATH)
+      await initDB(process.env.DB_PATH)
 
       const app = createApp()
       await new Promise((resolve) => {
@@ -199,7 +202,7 @@ describe('CatchUp v2 Migration, Transfers, Analytics, Recurring, MCP v2 & Export
       if (server) {
         await new Promise((resolve) => server.close(resolve))
       }
-      closeDB()
+      await closeDB()
       if (tmpDir && fs.existsSync(tmpDir)) {
         fs.rmSync(tmpDir, { recursive: true, force: true })
       }
@@ -412,7 +415,7 @@ describe('CatchUp v2 Migration, Transfers, Analytics, Recurring, MCP v2 & Export
       assert.equal(recurringInbox.data.items[0].draft_payload.note, 'Electricity Bill')
 
       // Idempotent re-run produces 0 duplicates
-      const extraRuns = processDueRecurringRules({ today: '2026-12-25' })
+      const extraRuns = await processDueRecurringRules({ today: '2026-12-25' })
       assert.equal(extraRuns, 0)
 
       // 7. Scoped MCP v2 tokens (read_only vs read_and_draft)
@@ -536,9 +539,10 @@ describe('CatchUp v2 Migration, Transfers, Analytics, Recurring, MCP v2 & Export
       process.env.BACKLOG_NUDGE_COOLDOWN_HOURS = '24'
 
       // Backdate an inbox item so it's 48h old
-      getDB()
-        .prepare("UPDATE review_inbox SET created_at = datetime('now', '-48 hours') WHERE status = 'pending'")
-        .run()
+      const oldIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
+      await getDB()('review_inbox')
+        .where({ status: 'pending' })
+        .update({ created_at: oldIso })
 
       const webhookCalls = []
       const fakeFetch = async (url, init) => {

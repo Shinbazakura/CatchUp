@@ -1,23 +1,29 @@
-import { getDB } from '../config/db.js'
+import { getDB, nowIso } from '../config/db.js'
 
-export function getSettings(userId) {
-  const db = getDB()
+export async function getSettings(userId, db = getDB()) {
   return (
-    db
-      .prepare('SELECT user_id, last_nudge_sent_at, updated_at FROM user_settings WHERE user_id = ?')
-      .get(userId) || { user_id: userId, last_nudge_sent_at: null, updated_at: null }
+    (await db('user_settings')
+      .select('user_id', 'last_nudge_sent_at', 'updated_at')
+      .where({ user_id: userId })
+      .first()) || { user_id: userId, last_nudge_sent_at: null, updated_at: null }
   )
 }
 
-export function updateLastNudgeSentAt(userId, isoTimestamp = new Date().toISOString()) {
-  const db = getDB()
-  db.prepare(
-    `
-    INSERT INTO user_settings (user_id, last_nudge_sent_at, updated_at)
-    VALUES (?, ?, datetime('now'))
-    ON CONFLICT(user_id) DO UPDATE SET
-      last_nudge_sent_at = excluded.last_nudge_sent_at,
-      updated_at = datetime('now')
-    `,
-  ).run(userId, isoTimestamp)
+export async function updateLastNudgeSentAt(userId, isoTimestamp = nowIso(), db = getDB()) {
+  const now = nowIso()
+  await db.transaction(async (trx) => {
+    const existing = await trx('user_settings').select('user_id').where({ user_id: userId }).first()
+    if (existing) {
+      await trx('user_settings').where({ user_id: userId }).update({
+        last_nudge_sent_at: isoTimestamp,
+        updated_at: now,
+      })
+    } else {
+      await trx('user_settings').insert({
+        user_id: userId,
+        last_nudge_sent_at: isoTimestamp,
+        updated_at: now,
+      })
+    }
+  })
 }

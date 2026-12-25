@@ -7,14 +7,16 @@ import {
 } from '../services/schedulerService.js'
 import { validateTransactionPayload } from './transactionController.js'
 
-function validateRuleFields(body, userId, { partial = false, existing = null } = {}) {
+async function validateRuleFields(body, userId, { partial = false, existing = null } = {}) {
   const txBody = { ...body }
   if (!partial && !txBody.date && txBody.next_run_date) {
     txBody.date = txBody.next_run_date
   }
-  const { errors, cleaned } = validateTransactionPayload(txBody, userId, { partial, existing })
+  const { errors, cleaned } = await validateTransactionPayload(txBody, userId, {
+    partial,
+    existing,
+  })
 
-  // Remove `date` from cleaned since recurring_rules uses next_run_date
   delete cleaned.date
 
   if (!partial || Object.prototype.hasOwnProperty.call(body, 'cadence')) {
@@ -84,19 +86,21 @@ function validateRuleFields(body, userId, { partial = false, existing = null } =
   return { errors, cleaned }
 }
 
-export function listRules(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
-  const rules = recurringRuleModel.listByUser(req.user.id)
+export async function listRules(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
+  const rules = await recurringRuleModel.listByUser(req.user.id)
   return res.json({ rules })
 }
 
-export function createRule(req, res) {
-  const { errors, cleaned } = validateRuleFields(req.body || {}, req.user.id, { partial: false })
+export async function createRule(req, res) {
+  const { errors, cleaned } = await validateRuleFields(req.body || {}, req.user.id, {
+    partial: false,
+  })
   if (errors.length > 0) {
     return res.status(400).json({ error: errors[0], errors })
   }
 
-  const rule = recurringRuleModel.createRule({
+  const rule = await recurringRuleModel.createRule({
     userId: req.user.id,
     walletId: cleaned.wallet_id,
     toWalletId: cleaned.to_wallet_id ?? null,
@@ -113,22 +117,21 @@ export function createRule(req, res) {
     isActive: cleaned.is_active !== undefined ? cleaned.is_active : true,
   })
 
-  // If next_run_date is already today or earlier, catch up immediately
   if (rule.is_active && rule.next_run_date <= getTodayDateString()) {
-    processDueRecurringRules({ userId: req.user.id })
+    await processDueRecurringRules({ userId: req.user.id })
   }
 
-  const latest = recurringRuleModel.findByIdForUser(rule.id, req.user.id)
+  const latest = await recurringRuleModel.findByIdForUser(rule.id, req.user.id)
   return res.status(201).json({ rule: latest })
 }
 
-export function updateRule(req, res) {
-  const existing = recurringRuleModel.findByIdForUser(req.params.id, req.user.id)
+export async function updateRule(req, res) {
+  const existing = await recurringRuleModel.findByIdForUser(req.params.id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Recurring rule not found' })
   }
 
-  const { errors, cleaned } = validateRuleFields(req.body || {}, req.user.id, {
+  const { errors, cleaned } = await validateRuleFields(req.body || {}, req.user.id, {
     partial: true,
     existing,
   })
@@ -136,27 +139,27 @@ export function updateRule(req, res) {
     return res.status(400).json({ error: errors[0], errors })
   }
 
-  const rule = recurringRuleModel.updateRule(req.params.id, req.user.id, cleaned)
+  const rule = await recurringRuleModel.updateRule(req.params.id, req.user.id, cleaned)
   return res.json({ rule })
 }
 
-export function deleteRule(req, res) {
-  const deleted = recurringRuleModel.deleteRule(req.params.id, req.user.id)
+export async function deleteRule(req, res) {
+  const deleted = await recurringRuleModel.deleteRule(req.params.id, req.user.id)
   if (!deleted) {
     return res.status(404).json({ error: 'Recurring rule not found' })
   }
   return res.json({ deleted: true, id: req.params.id })
 }
 
-export function runRuleNow(req, res) {
-  const existing = recurringRuleModel.findByIdForUser(req.params.id, req.user.id)
+export async function runRuleNow(req, res) {
+  const existing = await recurringRuleModel.findByIdForUser(req.params.id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Recurring rule not found' })
   }
 
   const occurrenceDate = getTodayDateString()
-  const result = executeRuleOccurrence(existing, occurrenceDate)
-  const updatedRule = recurringRuleModel.findByIdForUser(existing.id, req.user.id)
+  const result = await executeRuleOccurrence(existing, occurrenceDate)
+  const updatedRule = await recurringRuleModel.findByIdForUser(existing.id, req.user.id)
 
   return res.status(201).json({
     rule: updatedRule,

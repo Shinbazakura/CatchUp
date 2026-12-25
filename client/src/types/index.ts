@@ -1,4 +1,6 @@
 export type ThemeMode = 'light' | 'dark' | 'system'
+export type DbClient = 'sqlite' | 'postgres' | 'mysql'
+export type RestoreMode = 'replace' | 'merge'
 
 export interface User {
   id: string
@@ -14,6 +16,40 @@ export interface AppConfig {
   presetCategories: string[]
   nudgeStaleHours?: number
   webhookConfigured?: boolean
+  dbClient?: DbClient
+}
+
+export interface BackupPreviewResponse {
+  format: 'json' | 'zip'
+  format_version: number
+  exported_at: string | null
+  counts: {
+    wallets: number
+    recurring_rules: number
+    transactions: number
+    review_inbox: number
+    budgets: number
+    images: number
+  }
+  existing_conflicts: {
+    wallets: number
+    recurring_rules: number
+    transactions: number
+    review_inbox: number
+    budgets: number
+  }
+}
+
+export interface BackupRestoreResponse {
+  mode: RestoreMode
+  restored: {
+    wallets: number
+    recurring_rules: number
+    transactions: number
+    review_inbox: number
+    budgets: number
+    images: number
+  }
 }
 
 export interface Wallet {

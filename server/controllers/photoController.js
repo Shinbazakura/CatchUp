@@ -9,7 +9,7 @@ import { deleteUploadIfUnused, getSafeUploadPath, toImageUrl } from '../services
 import { processDueRecurringRules } from '../services/schedulerService.js'
 import { validateTransactionPayload } from './transactionController.js'
 
-export function uploadPhotos(req, res) {
+export async function uploadPhotos(req, res) {
   const files = req.uploadedPhotos || []
   if (files.length === 0) {
     return res.status(400).json({ error: 'Please select at least one receipt image to upload' })
@@ -18,7 +18,7 @@ export function uploadPhotos(req, res) {
   const created = []
   for (const file of files) {
     const imageUrl = toImageUrl(file.filename)
-    const item = reviewInboxModel.createInboxItem({
+    const item = await reviewInboxModel.createInboxItem({
       userId: req.user.id,
       source: 'photo',
       imageUrl,
@@ -29,8 +29,8 @@ export function uploadPhotos(req, res) {
         error: null,
       },
     })
-    enqueueBacklogItem(item.id)
-    created.push(reviewInboxModel.findByIdForUser(item.id, req.user.id))
+    await enqueueBacklogItem(item.id)
+    created.push(await reviewInboxModel.findByIdForUser(item.id, req.user.id))
   }
 
   return res.status(201).json({
@@ -39,27 +39,28 @@ export function uploadPhotos(req, res) {
   })
 }
 
-export function listInbox(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
+export async function listInbox(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
   const rawStatus = typeof req.query?.status === 'string' ? req.query.status.trim() : 'pending'
   const status =
     rawStatus === 'all' || INBOX_STATUSES.includes(rawStatus) ? rawStatus : 'pending'
 
   const rawSource = typeof req.query?.source === 'string' ? req.query.source.trim() : 'all'
-  const source =
-    rawSource === 'all' || INBOX_SOURCES.includes(rawSource) ? rawSource : 'all'
+  const source = rawSource === 'all' || INBOX_SOURCES.includes(rawSource) ? rawSource : 'all'
 
-  const items = reviewInboxModel.listByUser(req.user.id, { status, source })
-  const pending_count = reviewInboxModel.countPendingByUser(req.user.id)
-  const oldest_pending_created_at = reviewInboxModel.getOldestPendingCreatedAt(req.user.id)
+  const [items, pending_count, oldest_pending_created_at] = await Promise.all([
+    reviewInboxModel.listByUser(req.user.id, { status, source }),
+    reviewInboxModel.countPendingByUser(req.user.id),
+    reviewInboxModel.getOldestPendingCreatedAt(req.user.id),
+  ])
   return res.json({ items, pending_count, oldest_pending_created_at })
 }
 
 export const listBacklog = listInbox
 
-export function confirmInboxItem(req, res) {
+export async function confirmInboxItem(req, res) {
   const { id } = req.params
-  const existing = reviewInboxModel.findByIdForUser(id, req.user.id)
+  const existing = await reviewInboxModel.findByIdForUser(id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Review inbox item not found' })
   }
@@ -67,12 +68,12 @@ export function confirmInboxItem(req, res) {
     return res.status(409).json({ error: `Inbox item is already ${existing.status}` })
   }
 
-  const wallets = walletModel.listByUser(req.user.id)
+  const wallets = await walletModel.listByUser(req.user.id)
   if (wallets.length === 0) {
     return res.status(400).json({ error: 'Create at least one wallet before confirming an entry' })
   }
 
-  const { errors, cleaned } = validateTransactionPayload(req.body || {}, req.user.id, {
+  const { errors, cleaned } = await validateTransactionPayload(req.body || {}, req.user.id, {
     partial: false,
   })
   if (errors.length > 0) {
@@ -80,30 +81,37 @@ export function confirmInboxItem(req, res) {
   }
 
   const db = getDB()
-  const confirmTx = db.transaction(() => {
-    const transaction = transactionModel.createTransaction({
-      userId: req.user.id,
-      walletId: cleaned.wallet_id,
-      toWalletId: cleaned.to_wallet_id ?? null,
-      type: cleaned.type,
-      amount: cleaned.amount,
-      transferFee: cleaned.transfer_fee ?? 0,
-      category: cleaned.category,
-      note: cleaned.note,
-      imageUrl: existing.image_url,
-      date: cleaned.date,
-      recurringRuleId: existing.recurring_rule_id || null,
+  try {
+    const { transaction, inboxItem } = await db.transaction(async (trx) => {
+      const createdTx = await transactionModel.createTransaction(
+        {
+          userId: req.user.id,
+          walletId: cleaned.wallet_id,
+          toWalletId: cleaned.to_wallet_id ?? null,
+          type: cleaned.type,
+          amount: cleaned.amount,
+          transferFee: cleaned.transfer_fee ?? 0,
+          category: cleaned.category,
+          note: cleaned.note,
+          imageUrl: existing.image_url,
+          date: cleaned.date,
+          recurringRuleId: existing.recurring_rule_id || null,
+        },
+        trx,
+      )
+
+      const updatedInbox = await reviewInboxModel.markConfirmed(
+        existing.id,
+        req.user.id,
+        createdTx.id,
+        trx,
+      )
+      if (!updatedInbox) {
+        throw new Error('CONFLICT')
+      }
+      return { transaction: createdTx, inboxItem: updatedInbox }
     })
 
-    const inboxItem = reviewInboxModel.markConfirmed(existing.id, req.user.id, transaction.id)
-    if (!inboxItem) {
-      throw new Error('CONFLICT')
-    }
-    return { transaction, inboxItem }
-  })
-
-  try {
-    const { transaction, inboxItem } = confirmTx()
     return res.status(201).json({
       transaction,
       inbox_item: inboxItem,
@@ -119,9 +127,9 @@ export function confirmInboxItem(req, res) {
 
 export const confirmBacklogItem = confirmInboxItem
 
-export function discardInboxItem(req, res) {
+export async function discardInboxItem(req, res) {
   const { id } = req.params
-  const existing = reviewInboxModel.findByIdForUser(id, req.user.id)
+  const existing = await reviewInboxModel.findByIdForUser(id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Review inbox item not found' })
   }
@@ -129,18 +137,18 @@ export function discardInboxItem(req, res) {
     return res.status(409).json({ error: `Inbox item is already ${existing.status}` })
   }
 
-  const discarded = reviewInboxModel.markDiscarded(id, req.user.id)
+  const discarded = await reviewInboxModel.markDiscarded(id, req.user.id)
   if (existing.image_url) {
-    deleteUploadIfUnused(existing.image_url)
+    await deleteUploadIfUnused(existing.image_url)
   }
   return res.json({ inbox_item: discarded, backlog_item: discarded })
 }
 
 export const discardBacklogItem = discardInboxItem
 
-export function retryInboxItem(req, res) {
+export async function retryInboxItem(req, res) {
   const { id } = req.params
-  const existing = reviewInboxModel.findByIdForUser(id, req.user.id)
+  const existing = await reviewInboxModel.findByIdForUser(id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Review inbox item not found' })
   }
@@ -151,14 +159,14 @@ export function retryInboxItem(req, res) {
     return res.status(400).json({ error: 'Only photo-backed inbox items can be retried with LLM' })
   }
 
-  enqueueBacklogItem(existing.id)
-  const updated = reviewInboxModel.findByIdForUser(existing.id, req.user.id)
+  await enqueueBacklogItem(existing.id)
+  const updated = await reviewInboxModel.findByIdForUser(existing.id, req.user.id)
   return res.json({ inbox_item: updated, backlog_item: updated })
 }
 
 export const retryBacklogItem = retryInboxItem
 
-export function serveUploadedImage(req, res) {
+export async function serveUploadedImage(req, res) {
   const { filename } = req.params
   const fullPath = getSafeUploadPath(filename)
   if (!fullPath) {
@@ -166,8 +174,10 @@ export function serveUploadedImage(req, res) {
   }
 
   const imageUrl = toImageUrl(filename)
-  const ownedInInbox = reviewInboxModel.findByImageUrlForUser(imageUrl, req.user.id)
-  const ownedInTx = transactionModel.findByImageUrlForUser(imageUrl, req.user.id)
+  const [ownedInInbox, ownedInTx] = await Promise.all([
+    reviewInboxModel.findByImageUrlForUser(imageUrl, req.user.id),
+    transactionModel.findByImageUrlForUser(imageUrl, req.user.id),
+  ])
 
   if (!ownedInInbox && !ownedInTx) {
     return res.status(404).json({ error: 'Receipt image not found' })

@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken'
 import { getConfig } from '../config/env.js'
 import * as userModel from '../models/userModel.js'
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   const header = req.headers.authorization || ''
   if (!header.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Authentication required' })
@@ -16,7 +16,7 @@ export function requireAuth(req, res, next) {
   try {
     const { jwtSecret } = getConfig()
     const payload = jwt.verify(token, jwtSecret)
-    const user = userModel.findById(payload.sub)
+    const user = await userModel.findById(payload.sub)
     if (!user) {
       return res.status(401).json({ error: 'Invalid session' })
     }

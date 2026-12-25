@@ -1,12 +1,12 @@
-# CatchUp v2
+# CatchUp v3
 
-Receipt-first personal finance wallet with accurate multi-wallet balances, first-class transfers, balance reconciliation, monthly analytics & budgets, recurring schedules, a unified Review Inbox, installable PWA + Share Target, and a scoped MCP v2 server for personal agents.
+Receipt-first personal finance wallet with **SQLite, PostgreSQL, and MySQL/MariaDB** support, accurate multi-wallet balances, first-class transfers, balance reconciliation, monthly analytics & budgets, recurring schedules, a unified Review Inbox, multi-instance job locks, portable JSON/ZIP backup & restore, installable PWA + Share Target, and a scoped MCP server for personal agents.
 
 ## Stack
-- **Backend:** Node.js ESM, Express 5, SQLite (`better-sqlite3` with versioned in-place v1 → v2 migrations), `bcryptjs`, `jsonwebtoken`, `multer`, `@modelcontextprotocol/sdk`
+- **Backend:** Node.js ESM, Express 5, **Knex.js** (`better-sqlite3` | `pg` | `mysql2`), `bcryptjs`, `jsonwebtoken`, `multer`, `archiver`, `adm-zip`, `@modelcontextprotocol/sdk`
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4 (Light/Dark/System), React Router, Recharts, `vite-plugin-pwa`
 - **Package Manager:** `pnpm` workspace (`client/` + `server/`)
-- **Deployment:** Single Docker container serving Web UI + REST API + stateless Streamable HTTP `/mcp`
+- **Deployment:** Single Docker image with Compose profiles for **SQLite** (default), **PostgreSQL 16**, and **MySQL 8.4**
 
 ## Local Development
 
@@ -18,34 +18,50 @@ pnpm dev
 
 - Web UI: `http://localhost:5173`
 - API & MCP server: `http://localhost:5000`
-- Tip: set `LLM_MOCK=true` in `.env` to test receipt and transfer-screenshot parsing locally without an API key, or configure `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` for any OpenAI-compatible vision model (OpenAI, OpenRouter, Ollama, etc.).
+- Defaults to SQLite (`server/data/catchup.db`). To use PostgreSQL or MySQL locally, set `DB_CLIENT` + `DATABASE_URL` (or `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME`) in `.env`.
+
+## Docker Deployment Profiles
+
+```bash
+cp .env.example .env
+# Edit .env and set JWT_SECRET + LLM_API_KEY
+
+# Default SQLite (single container)
+docker compose up -d --build
+
+# PostgreSQL 16 + CatchUp
+docker compose --profile postgres up -d --build
+
+# MySQL 8.4 + CatchUp
+docker compose --profile mysql up -d --build
+```
+
+## Migrating SQLite → PostgreSQL or MySQL
+
+Transfer an existing v2/v3 SQLite database (including users, password hashes, and Hermes MCP token hashes) with one command:
+
+```bash
+# Preview row counts first
+pnpm db:migrate-data -- --from ./server/data/catchup.db --to postgres://catchup:secret@localhost:5432/catchup --dry-run
+
+# Run verified full-instance migration
+pnpm db:migrate-data -- --from ./server/data/catchup.db --to postgres://catchup:secret@localhost:5432/catchup
+```
+
+## Portable Backup & Restore
+Open **Settings → Portable Backup & Restore** to export your data as **JSON only** or a **ZIP bundle with receipt photos**, and restore into any SQLite, PostgreSQL, or MySQL CatchUp instance with a dry-run preview and choice of **Replace** or **Merge by ID**.
 
 ## Verification & Tests
 
 ```bash
-pnpm test       # Backend integration, v1->v2 migration, scheduler, backup & MCP v2 tests
+pnpm test       # Backend integration, v1/v2->v3 migrations, locks, backup/restore & MCP tests
 pnpm lint       # Client oxlint check
 pnpm typecheck  # Client TypeScript check
 pnpm build      # Production client + PWA service worker build
 ```
 
-## Docker (Single Container)
-
+To also run the integration tests against a live PostgreSQL or MySQL/MariaDB server:
 ```bash
-cp .env.example .env
-# Edit .env and set JWT_SECRET + LLM_API_KEY
-docker compose up -d --build
+TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/catchup_test pnpm test
+TEST_MYSQL_URL=mysql://user:pass@localhost:3306/catchup_test pnpm test
 ```
-
-SQLite database and uploaded receipt images persist in the mounted `catchup_data` Docker volume (`/data`). Existing v1 `catchup.db` files migrate automatically on first boot.
-
-## Connecting an MCP Agent (e.g. Hermes)
-
-1. Open **Settings → MCP v2 Agent Access** in the CatchUp UI and generate a Personal Access Token (`Read-only` or `Read + Submit Drafts`).
-2. Point your MCP client at `http://<host>:5000/mcp` (Streamable HTTP) with header:
-   ```
-   Authorization: Bearer <your-generated-token>
-   ```
-3. Exposed tools:
-   - **Read (`read_only`):** `list_wallets`, `list_transactions`, `get_transaction`, `get_summary`, `get_budget_status`, `list_recurring_rules`, `list_review_inbox`
-   - **Human-in-the-loop Drafts (`read_and_draft`):** `submit_transaction_draft`, `submit_receipt_photo_draft`

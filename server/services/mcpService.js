@@ -33,7 +33,7 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
   const config = getConfig()
   const server = new McpServer({
     name: 'catchup-mcp',
-    version: '2.0.0',
+    version: '3.0.0',
   })
 
   server.tool(
@@ -41,8 +41,8 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
     'List all wallets for the authenticated user with opening balance, accurate computed balance (including transfers & fees), and transaction count.',
     {},
     async () => {
-      processDueRecurringRules({ userId: user.id })
-      const wallets = walletModel.listByUser(user.id)
+      await processDueRecurringRules({ userId: user.id })
+      const wallets = await walletModel.listByUser(user.id)
       const totalBalance = wallets.reduce((acc, w) => acc + Number(w.balance || 0), 0)
       return {
         content: [
@@ -96,8 +96,8 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
       offset: z.number().int().min(0).optional().describe('Pagination offset (default 0)'),
     },
     async (args) => {
-      processDueRecurringRules({ userId: user.id })
-      const result = transactionModel.listByUser(user.id, args)
+      await processDueRecurringRules({ userId: user.id })
+      const result = await transactionModel.listByUser(user.id, args)
       return {
         content: [
           {
@@ -123,7 +123,7 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
       id: z.string().min(1).describe('Transaction UUID'),
     },
     async ({ id }) => {
-      const tx = transactionModel.findByIdForUser(id, user.id)
+      const tx = await transactionModel.findByIdForUser(id, user.id)
       if (!tx) {
         return {
           isError: true,
@@ -162,8 +162,8 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
         .describe('Include balance reconciliation adjustments (default true)'),
     },
     async (args) => {
-      processDueRecurringRules({ userId: user.id })
-      const summary = transactionModel.getSummaryByUser(user.id, args)
+      await processDueRecurringRules({ userId: user.id })
+      const summary = await transactionModel.getSummaryByUser(user.id, args)
       return {
         content: [
           {
@@ -199,8 +199,8 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
         .describe('Include reconciliation adjustments in spent totals (default true)'),
     },
     async (args) => {
-      processDueRecurringRules({ userId: user.id })
-      const status = budgetModel.getBudgetStatusForMonth(user.id, args)
+      await processDueRecurringRules({ userId: user.id })
+      const status = await budgetModel.getBudgetStatusForMonth(user.id, args)
       return {
         content: [
           {
@@ -217,8 +217,8 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
     'List configured recurring/scheduled transaction rules, their cadences, execution modes (auto_log vs queue_inbox), and next run dates.',
     {},
     async () => {
-      processDueRecurringRules({ userId: user.id })
-      const rules = recurringRuleModel.listByUser(user.id)
+      await processDueRecurringRules({ userId: user.id })
+      const rules = await recurringRuleModel.listByUser(user.id)
       return {
         content: [
           {
@@ -244,13 +244,15 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
         .describe('Filter by source (default all)'),
     },
     async (args) => {
-      processDueRecurringRules({ userId: user.id })
-      const items = reviewInboxModel.listByUser(user.id, {
-        status: args.status || 'pending',
-        source: args.source || 'all',
-      })
-      const pendingCount = reviewInboxModel.countPendingByUser(user.id)
-      const oldestPending = reviewInboxModel.getOldestPendingCreatedAt(user.id)
+      await processDueRecurringRules({ userId: user.id })
+      const [items, pendingCount, oldestPending] = await Promise.all([
+        reviewInboxModel.listByUser(user.id, {
+          status: args.status || 'pending',
+          source: args.source || 'all',
+        }),
+        reviewInboxModel.countPendingByUser(user.id),
+        reviewInboxModel.getOldestPendingCreatedAt(user.id),
+      ])
       return {
         content: [
           {
@@ -303,13 +305,13 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
       const denied = requireDraftScope(scope)
       if (denied) return denied
 
-      if (args.wallet_id && !walletModel.findByIdForUser(args.wallet_id, user.id)) {
+      if (args.wallet_id && !(await walletModel.findByIdForUser(args.wallet_id, user.id))) {
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify({ error: 'wallet_id not found' }) }],
         }
       }
-      if (args.to_wallet_id && !walletModel.findByIdForUser(args.to_wallet_id, user.id)) {
+      if (args.to_wallet_id && !(await walletModel.findByIdForUser(args.to_wallet_id, user.id))) {
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify({ error: 'to_wallet_id not found' }) }],
@@ -327,7 +329,7 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
         }
       }
 
-      const item = reviewInboxModel.createInboxItem({
+      const item = await reviewInboxModel.createInboxItem({
         userId: user.id,
         source: 'mcp_agent',
         imageUrl: null,
@@ -396,7 +398,7 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
           filenameHint: args.filename || '',
         })
 
-        const item = reviewInboxModel.createInboxItem({
+        const item = await reviewInboxModel.createInboxItem({
           userId: user.id,
           source: 'mcp_agent',
           imageUrl: saved.imageUrl,
@@ -414,8 +416,8 @@ function createMcpServerForUser(user, { scope = 'read_only', tokenLabel = 'MCP A
           },
         })
 
-        enqueueBacklogItem(item.id)
-        const latest = reviewInboxModel.findByIdForUser(item.id, user.id)
+        await enqueueBacklogItem(item.id)
+        const latest = await reviewInboxModel.findByIdForUser(item.id, user.id)
 
         return {
           content: [

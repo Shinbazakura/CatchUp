@@ -77,7 +77,7 @@ describe('CatchUp v1 API & MCP Integration Suite', () => {
     process.env.LLM_API_KEY = ''
 
     fs.mkdirSync(process.env.UPLOADS_DIR, { recursive: true })
-    initDB(process.env.DB_PATH)
+    await initDB(process.env.DB_PATH)
 
     const app = createApp()
     await new Promise((resolve) => {
@@ -95,7 +95,7 @@ describe('CatchUp v1 API & MCP Integration Suite', () => {
     if (server) {
       await new Promise((resolve) => server.close(resolve))
     }
-    closeDB()
+    await closeDB()
     if (tmpDir && fs.existsSync(tmpDir)) {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
@@ -365,15 +365,15 @@ describe('CatchUp v1 API & MCP Integration Suite', () => {
     assert.equal(fs.existsSync(lowDiskPath), false)
 
     // Startup recovery check on stuck processing item
-    photoBacklogModel.updateLlmResult(failItem.id, {
+    await photoBacklogModel.updateLlmResult(failItem.id, {
       parse_status: 'processing',
       confidence: null,
       extracted: null,
       error: null,
     })
-    const recoveredCount = photoBacklogModel.recoverStuckProcessing()
+    const recoveredCount = await photoBacklogModel.recoverStuckProcessing()
     assert.equal(recoveredCount, 1)
-    const afterRecover = photoBacklogModel.findById(failItem.id)
+    const afterRecover = await photoBacklogModel.findById(failItem.id)
     assert.equal(afterRecover.llm_result.parse_status, 'failed')
 
     // 5. MCP Read-Only Server (/mcp) + Personal Access Tokens

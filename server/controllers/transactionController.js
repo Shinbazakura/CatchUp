@@ -16,16 +16,19 @@ function csvEscapeCell(val, { protectFormula = false } = {}) {
   return str
 }
 
-export function validateTransactionPayload(body, userId, { partial = false, existing = null } = {}) {
+export async function validateTransactionPayload(
+  body,
+  userId,
+  { partial = false, existing = null } = {},
+) {
   const errors = []
   const cleaned = {}
 
-  const effectiveType =
-    Object.prototype.hasOwnProperty.call(body, 'type')
-      ? typeof body?.type === 'string'
-        ? body.type.trim().toLowerCase()
-        : ''
-      : existing?.type || ''
+  const effectiveType = Object.prototype.hasOwnProperty.call(body, 'type')
+    ? typeof body?.type === 'string'
+      ? body.type.trim().toLowerCase()
+      : ''
+    : existing?.type || ''
 
   if (!partial || Object.prototype.hasOwnProperty.call(body, 'type')) {
     if (!TRANSACTION_TYPES.includes(effectiveType)) {
@@ -41,7 +44,7 @@ export function validateTransactionPayload(body, userId, { partial = false, exis
     if (!walletId) {
       errors.push('Wallet is required')
     } else {
-      const wallet = walletModel.findByIdForUser(walletId, userId)
+      const wallet = await walletModel.findByIdForUser(walletId, userId)
       if (!wallet) {
         errors.push('Selected wallet was not found')
       } else {
@@ -64,7 +67,7 @@ export function validateTransactionPayload(body, userId, { partial = false, exis
     } else if (rawToWallet === effectiveWalletId) {
       errors.push('Source and destination wallets must be different')
     } else {
-      const destWallet = walletModel.findByIdForUser(rawToWallet, userId)
+      const destWallet = await walletModel.findByIdForUser(rawToWallet, userId)
       if (!destWallet) {
         errors.push('Destination wallet was not found')
       } else if (!partial || hasToWallet || cleaned.type === 'transfer') {
@@ -184,15 +187,15 @@ function parseListFilters(query) {
   }
 }
 
-export function listTransactions(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
-  const result = transactionModel.listByUser(req.user.id, parseListFilters(req.query))
+export async function listTransactions(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
+  const result = await transactionModel.listByUser(req.user.id, parseListFilters(req.query))
   return res.json(result)
 }
 
-export function exportTransactionsCsv(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
-  const rows = transactionModel.listAllForExport(req.user.id, parseListFilters(req.query))
+export async function exportTransactionsCsv(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
+  const rows = await transactionModel.listAllForExport(req.user.id, parseListFilters(req.query))
 
   const header = [
     'date',
@@ -228,8 +231,8 @@ export function exportTransactionsCsv(req, res) {
   return res.send(csvContent)
 }
 
-export function listCategories(req, res) {
-  const used = transactionModel.listCategoriesForUser(req.user.id)
+export async function listCategories(req, res) {
+  const used = await transactionModel.listCategoriesForUser(req.user.id)
   const merged = [...PRESET_CATEGORIES]
   for (const cat of used) {
     if (!merged.some((c) => c.toLowerCase() === cat.toLowerCase())) {
@@ -239,28 +242,28 @@ export function listCategories(req, res) {
   return res.json({ categories: merged, presets: PRESET_CATEGORIES, used })
 }
 
-export function getTransaction(req, res) {
-  const tx = transactionModel.findByIdForUser(req.params.id, req.user.id)
+export async function getTransaction(req, res) {
+  const tx = await transactionModel.findByIdForUser(req.params.id, req.user.id)
   if (!tx) {
     return res.status(404).json({ error: 'Transaction not found' })
   }
   return res.json({ transaction: tx })
 }
 
-export function createTransaction(req, res) {
-  const wallets = walletModel.listByUser(req.user.id)
+export async function createTransaction(req, res) {
+  const wallets = await walletModel.listByUser(req.user.id)
   if (wallets.length === 0) {
     return res.status(400).json({ error: 'Create at least one wallet before logging a transaction' })
   }
 
-  const { errors, cleaned } = validateTransactionPayload(req.body || {}, req.user.id, {
+  const { errors, cleaned } = await validateTransactionPayload(req.body || {}, req.user.id, {
     partial: false,
   })
   if (errors.length > 0) {
     return res.status(400).json({ error: errors[0], errors })
   }
 
-  const transaction = transactionModel.createTransaction({
+  const transaction = await transactionModel.createTransaction({
     userId: req.user.id,
     walletId: cleaned.wallet_id,
     toWalletId: cleaned.to_wallet_id ?? null,
@@ -274,13 +277,13 @@ export function createTransaction(req, res) {
   return res.status(201).json({ transaction })
 }
 
-export function updateTransaction(req, res) {
-  const existing = transactionModel.findByIdForUser(req.params.id, req.user.id)
+export async function updateTransaction(req, res) {
+  const existing = await transactionModel.findByIdForUser(req.params.id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Transaction not found' })
   }
 
-  const { errors, cleaned } = validateTransactionPayload(req.body || {}, req.user.id, {
+  const { errors, cleaned } = await validateTransactionPayload(req.body || {}, req.user.id, {
     partial: true,
     existing,
   })
@@ -288,17 +291,17 @@ export function updateTransaction(req, res) {
     return res.status(400).json({ error: errors[0], errors })
   }
 
-  const transaction = transactionModel.updateTransaction(req.params.id, req.user.id, cleaned)
+  const transaction = await transactionModel.updateTransaction(req.params.id, req.user.id, cleaned)
   return res.json({ transaction })
 }
 
-export function deleteTransaction(req, res) {
-  const deleted = transactionModel.deleteTransaction(req.params.id, req.user.id)
+export async function deleteTransaction(req, res) {
+  const deleted = await transactionModel.deleteTransaction(req.params.id, req.user.id)
   if (!deleted) {
     return res.status(404).json({ error: 'Transaction not found' })
   }
   if (deleted.image_url) {
-    deleteUploadIfUnused(deleted.image_url)
+    await deleteUploadIfUnused(deleted.image_url)
   }
   return res.json({ deleted: true, id: deleted.id })
 }

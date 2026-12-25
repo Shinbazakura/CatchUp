@@ -1,73 +1,64 @@
 import crypto from 'crypto'
 import { TOKEN_SCOPES } from '../config/constants.js'
-import { getDB } from '../config/db.js'
+import { getDB, nowIso } from '../config/db.js'
 
 function hashToken(rawToken) {
   return crypto.createHash('sha256').update(rawToken).digest('hex')
 }
 
-export function listByUser(userId) {
-  const db = getDB()
-  return db
-    .prepare(
-      `
-      SELECT id, label, token_prefix, scope, created_at, last_used_at
-      FROM api_tokens
-      WHERE user_id = ?
-      ORDER BY created_at DESC
-      `,
-    )
-    .all(userId)
+export async function listByUser(userId, db = getDB()) {
+  return db('api_tokens')
+    .select('id', 'label', 'token_prefix', 'scope', 'created_at', 'last_used_at')
+    .where({ user_id: userId })
+    .orderBy('created_at', 'desc')
 }
 
-export function createToken({ userId, label, scope = 'read_only' }) {
-  const db = getDB()
+export async function createToken({ userId, label, scope = 'read_only' }, db = getDB()) {
   const id = crypto.randomUUID()
   const rawToken = `cu_${crypto.randomBytes(24).toString('hex')}`
   const tokenHash = hashToken(rawToken)
   const tokenPrefix = rawToken.slice(0, 11)
   const safeScope = TOKEN_SCOPES.includes(scope) ? scope : 'read_only'
+  const now = nowIso()
 
-  db.prepare(
-    `
-    INSERT INTO api_tokens (id, user_id, label, token_hash, token_prefix, scope)
-    VALUES (?, ?, ?, ?, ?, ?)
-    `,
-  ).run(id, userId, label, tokenHash, tokenPrefix, safeScope)
+  await db('api_tokens').insert({
+    id,
+    user_id: userId,
+    label,
+    token_hash: tokenHash,
+    token_prefix: tokenPrefix,
+    scope: safeScope,
+    created_at: now,
+    last_used_at: null,
+  })
 
-  const record = db
-    .prepare(
-      'SELECT id, label, token_prefix, scope, created_at, last_used_at FROM api_tokens WHERE id = ?',
-    )
-    .get(id)
+  const record = await db('api_tokens')
+    .select('id', 'label', 'token_prefix', 'scope', 'created_at', 'last_used_at')
+    .where({ id })
+    .first()
 
   return { token: record, rawToken }
 }
 
-export function findUserByRawToken(rawToken) {
+export async function findUserByRawToken(rawToken, db = getDB()) {
   if (!rawToken || typeof rawToken !== 'string') return null
-  const db = getDB()
   const tokenHash = hashToken(rawToken.trim())
 
-  const row = db
-    .prepare(
-      `
-      SELECT
-        t.id AS token_id,
-        t.label AS token_label,
-        t.scope AS token_scope,
-        u.id AS user_id,
-        u.username AS username
-      FROM api_tokens t
-      JOIN users u ON u.id = t.user_id
-      WHERE t.token_hash = ?
-      `,
+  const row = await db('api_tokens as t')
+    .join('users as u', 'u.id', 't.user_id')
+    .select(
+      't.id as token_id',
+      't.label as token_label',
+      't.scope as token_scope',
+      'u.id as user_id',
+      'u.username as username',
     )
-    .get(tokenHash)
+    .where('t.token_hash', tokenHash)
+    .first()
 
   if (!row) return null
 
-  db.prepare("UPDATE api_tokens SET last_used_at = datetime('now') WHERE id = ?").run(row.token_id)
+  await db('api_tokens').where({ id: row.token_id }).update({ last_used_at: nowIso() })
 
   return {
     tokenId: row.token_id,
@@ -80,10 +71,7 @@ export function findUserByRawToken(rawToken) {
   }
 }
 
-export function revokeToken(id, userId) {
-  const db = getDB()
-  const res = db
-    .prepare('DELETE FROM api_tokens WHERE id = ? AND user_id = ?')
-    .run(id, userId)
-  return res.changes > 0
+export async function revokeToken(id, userId, db = getDB()) {
+  const deleted = await db('api_tokens').where({ id, user_id: userId }).del()
+  return deleted > 0
 }

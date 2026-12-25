@@ -31,13 +31,13 @@ export async function register(req, res) {
     return res.status(400).json({ error: 'Password must be at least 6 characters' })
   }
 
-  const existing = userModel.findByUsername(rawUsername)
+  const existing = await userModel.findByUsername(rawUsername)
   if (existing) {
     return res.status(409).json({ error: 'Username is already taken' })
   }
 
   const passwordHash = await bcrypt.hash(password, 10)
-  const user = userModel.createUser({ username: rawUsername, passwordHash })
+  const user = await userModel.createUser({ username: rawUsername, passwordHash })
   const token = signUserToken(user)
 
   return res.status(201).json({ token, user })
@@ -51,7 +51,7 @@ export async function login(req, res) {
     return res.status(400).json({ error: 'Username and password are required' })
   }
 
-  const record = userModel.findByUsername(rawUsername)
+  const record = await userModel.findByUsername(rawUsername)
   if (!record) {
     return res.status(401).json({ error: 'Invalid username or password' })
   }

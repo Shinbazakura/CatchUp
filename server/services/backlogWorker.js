@@ -1,7 +1,9 @@
+import crypto from 'crypto'
 import { getConfig } from '../config/env.js'
 import * as reviewInboxModel from '../models/reviewInboxModel.js'
 import { extractReceiptFromImage } from './llmService.js'
 
+const INSTANCE_ID = `worker-${crypto.randomUUID().slice(0, 12)}`
 const queue = []
 let activeCount = 0
 const idleResolvers = []
@@ -17,24 +19,39 @@ function notifyIfIdle() {
 
 async function processItem(inboxId) {
   try {
-    const item = reviewInboxModel.findById(inboxId)
+    const { llmLeaseTimeoutMs } = getConfig()
+    const staleCutoff = new Date(Date.now() - llmLeaseTimeoutMs).toISOString()
+
+    // Atomically claim the DB lease so multiple instances never double-parse the same photo
+    const claimed = await reviewInboxModel.claimForProcessing(inboxId, INSTANCE_ID, staleCutoff)
+    if (!claimed) return
+
+    const item = await reviewInboxModel.findById(inboxId)
     if (!item || item.status !== 'pending' || !item.image_url) return
 
     const result = await extractReceiptFromImage(item.image_url)
 
-    const latest = reviewInboxModel.findById(inboxId)
+    const latest = await reviewInboxModel.findById(inboxId)
     if (!latest || latest.status !== 'pending') return
 
-    reviewInboxModel.updateLlmResult(inboxId, result)
+    await reviewInboxModel.updateLlmResult(inboxId, result, { clearLease: true })
   } catch (err) {
-    const latest = reviewInboxModel.findById(inboxId)
-    if (latest && latest.status === 'pending') {
-      reviewInboxModel.updateLlmResult(inboxId, {
-        parse_status: 'failed',
-        confidence: null,
-        extracted: null,
-        error: err?.message || 'Unexpected worker error',
-      })
+    try {
+      const latest = await reviewInboxModel.findById(inboxId)
+      if (latest && latest.status === 'pending') {
+        await reviewInboxModel.updateLlmResult(
+          inboxId,
+          {
+            parse_status: 'failed',
+            confidence: null,
+            extracted: null,
+            error: err?.message || 'Unexpected worker error',
+          },
+          { clearLease: true },
+        )
+      }
+    } catch {
+      // ignore if DB already closed during shutdown
     }
   }
 }
@@ -54,17 +71,27 @@ function drainQueue() {
   }
 }
 
-export function enqueueBacklogItem(inboxId) {
-  reviewInboxModel.updateLlmResult(inboxId, {
-    parse_status: 'processing',
-    confidence: null,
-    extracted: null,
-    error: null,
-  })
+export async function enqueueBacklogItem(inboxId) {
+  await reviewInboxModel.updateLlmResult(
+    inboxId,
+    {
+      parse_status: 'processing',
+      confidence: null,
+      extracted: null,
+      error: null,
+    },
+    { clearLease: true },
+  )
   if (!queue.includes(inboxId)) {
     queue.push(inboxId)
   }
   setImmediate(drainQueue)
+}
+
+export async function sweepStalePhotoLeases() {
+  const { llmLeaseTimeoutMs } = getConfig()
+  const staleCutoff = new Date(Date.now() - llmLeaseTimeoutMs).toISOString()
+  return reviewInboxModel.recoverStuckProcessing(staleCutoff)
 }
 
 export function waitForIdle() {

@@ -1,89 +1,159 @@
-import Database from 'better-sqlite3'
 import fs from 'fs'
+import knexLib from 'knex'
 import path from 'path'
-import { getConfig } from './env.js'
+import { resolveDbConfig } from './env.js'
 import { runMigrations } from './migrations.js'
 
-let dbInstance = null
+let knexInstance = null
+let activeClient = 'sqlite'
+let activeSqlitePath = null
+
+export function nowIso() {
+  return new Date().toISOString()
+}
+
+export function buildKnexConfig(dbCfg) {
+  if (dbCfg.dbClient === 'sqlite') {
+    if (dbCfg.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbCfg.dbPath), { recursive: true })
+    }
+    return {
+      client: 'better-sqlite3',
+      connection: {
+        filename: dbCfg.dbPath,
+      },
+      useNullAsDefault: true,
+      pool: {
+        min: 1,
+        max: 1,
+        afterCreate(conn, done) {
+          try {
+            conn.pragma('journal_mode = WAL')
+            conn.pragma('foreign_keys = ON')
+            done(null, conn)
+          } catch (err) {
+            done(err, conn)
+          }
+        },
+      },
+    }
+  }
+
+  if (dbCfg.dbClient === 'postgres') {
+    const ssl = dbCfg.dbSsl ? { rejectUnauthorized: dbCfg.dbSslRejectUnauthorized } : false
+    const connection = dbCfg.databaseUrl
+      ? { connectionString: dbCfg.databaseUrl, ssl }
+      : {
+          host: dbCfg.dbHost,
+          port: dbCfg.dbPort,
+          user: dbCfg.dbUser,
+          password: dbCfg.dbPassword,
+          database: dbCfg.dbName,
+          ssl,
+        }
+    return {
+      client: 'pg',
+      connection,
+      pool: {
+        min: dbCfg.poolMin,
+        max: dbCfg.poolMax,
+      },
+    }
+  }
+
+  if (dbCfg.dbClient === 'mysql') {
+    const ssl = dbCfg.dbSsl ? { rejectUnauthorized: dbCfg.dbSslRejectUnauthorized } : undefined
+    const connection = dbCfg.databaseUrl
+      ? {
+          uri: dbCfg.databaseUrl,
+          decimalNumbers: true,
+          timezone: 'Z',
+          ssl,
+        }
+      : {
+          host: dbCfg.dbHost,
+          port: dbCfg.dbPort,
+          user: dbCfg.dbUser,
+          password: dbCfg.dbPassword,
+          database: dbCfg.dbName,
+          decimalNumbers: true,
+          timezone: 'Z',
+          ssl,
+        }
+    return {
+      client: 'mysql2',
+      connection,
+      pool: {
+        min: dbCfg.poolMin,
+        max: dbCfg.poolMax,
+      },
+    }
+  }
+
+  throw new Error(`Unsupported database client: ${dbCfg.dbClient}`)
+}
+
+export function createKnexInstance(overrides = {}) {
+  const dbCfg = resolveDbConfig(overrides)
+  const knexConfig = buildKnexConfig(dbCfg)
+  return {
+    knex: knexLib(knexConfig),
+    dbCfg,
+  }
+}
 
 export function getDB() {
-  if (!dbInstance) {
-    throw new Error('Database not initialized. Call initDB() first.')
+  if (!knexInstance) {
+    throw new Error('Database not initialized. Call await initDB() first.')
   }
-  return dbInstance
+  return knexInstance
 }
 
-export function closeDB() {
-  if (dbInstance) {
-    dbInstance.close()
-    dbInstance = null
+export function getDbClient() {
+  return activeClient
+}
+
+export function getSqliteFilename() {
+  return activeClient === 'sqlite' ? activeSqlitePath : null
+}
+
+export async function closeDB() {
+  if (knexInstance) {
+    const toDestroy = knexInstance
+    knexInstance = null
+    activeSqlitePath = null
+    await toDestroy.destroy()
   }
 }
 
-export function initDB(customDbPath) {
-  if (dbInstance) {
-    dbInstance.close()
-    dbInstance = null
+export async function pingDB() {
+  if (!knexInstance) {
+    return { connected: false, client: activeClient, error: 'Database not initialized' }
   }
-
-  const dbPath = customDbPath || getConfig().dbPath
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+  try {
+    await knexInstance.raw('SELECT 1')
+    return { connected: true, client: activeClient }
+  } catch (err) {
+    return { connected: false, client: activeClient, error: err?.message || 'DB ping failed' }
   }
+}
 
-  const db = new Database(dbPath)
-  db.pragma('journal_mode = WAL')
-  db.pragma('foreign_keys = ON')
+export async function initDB(customArg) {
+  await closeDB()
 
-  // Base v1 schema (created if fresh DB; existing v1 DBs skip CREATE and proceed to migrations)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id            TEXT PRIMARY KEY,
-      username      TEXT UNIQUE NOT NULL,
-      password_hash TEXT NOT NULL,
-      created_at    TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+  const overrides =
+    typeof customArg === 'string' ? { client: 'sqlite', dbPath: customArg } : customArg || {}
 
-    CREATE TABLE IF NOT EXISTS wallets (
-      id         TEXT PRIMARY KEY,
-      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      label      TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+  const { knex, dbCfg } = createKnexInstance(overrides)
 
-    CREATE TABLE IF NOT EXISTS transactions (
-      id         TEXT PRIMARY KEY,
-      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      wallet_id  TEXT NOT NULL REFERENCES wallets(id),
-      type       TEXT NOT NULL CHECK (type IN ('expense', 'income')),
-      amount     REAL NOT NULL CHECK (amount > 0),
-      category   TEXT NOT NULL,
-      note       TEXT,
-      image_url  TEXT,
-      date       TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS api_tokens (
-      id           TEXT PRIMARY KEY,
-      user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      label        TEXT NOT NULL,
-      token_hash   TEXT UNIQUE NOT NULL,
-      token_prefix TEXT NOT NULL,
-      created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-      last_used_at TEXT
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_wallets_user_id
-      ON wallets(user_id);
-
-    CREATE INDEX IF NOT EXISTS idx_api_tokens_user_id
-      ON api_tokens(user_id);
-  `)
-
-  runMigrations(db)
-
-  dbInstance = db
-  return db
+  try {
+    await runMigrations(knex)
+    knexInstance = knex
+    activeClient = dbCfg.dbClient
+    activeSqlitePath = dbCfg.dbClient === 'sqlite' ? dbCfg.dbPath : null
+    return knex
+  } catch (err) {
+    await knex.destroy().catch(() => {})
+    throw err
+  }
 }

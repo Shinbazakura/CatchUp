@@ -1,12 +1,12 @@
 import { TOKEN_SCOPES } from '../config/constants.js'
 import * as apiTokenModel from '../models/apiTokenModel.js'
 
-export function listTokens(req, res) {
-  const tokens = apiTokenModel.listByUser(req.user.id)
+export async function listTokens(req, res) {
+  const tokens = await apiTokenModel.listByUser(req.user.id)
   return res.json({ tokens })
 }
 
-export function createToken(req, res) {
+export async function createToken(req, res) {
   const label = typeof req.body?.label === 'string' ? req.body.label.trim() : ''
   if (!label) {
     return res.status(400).json({ error: 'Token label is required' })
@@ -21,7 +21,7 @@ export function createToken(req, res) {
     return res.status(400).json({ error: 'Token scope must be "read_only" or "read_and_draft"' })
   }
 
-  const { token, rawToken } = apiTokenModel.createToken({
+  const { token, rawToken } = await apiTokenModel.createToken({
     userId: req.user.id,
     label,
     scope: rawScope,
@@ -29,8 +29,8 @@ export function createToken(req, res) {
   return res.status(201).json({ token, raw_token: rawToken })
 }
 
-export function revokeToken(req, res) {
-  const deleted = apiTokenModel.revokeToken(req.params.id, req.user.id)
+export async function revokeToken(req, res) {
+  const deleted = await apiTokenModel.revokeToken(req.params.id, req.user.id)
   if (!deleted) {
     return res.status(404).json({ error: 'API token not found' })
   }

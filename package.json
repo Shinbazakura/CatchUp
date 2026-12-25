@@ -9,7 +9,8 @@
     "start": "pnpm --filter catchup-server start",
     "test": "pnpm --filter catchup-server test",
     "lint": "pnpm --filter catchup-client lint",
-    "typecheck": "pnpm --filter catchup-client exec tsc -b"
+    "typecheck": "pnpm --filter catchup-client exec tsc -b",
+    "db:migrate-data": "pnpm --filter catchup-server run db:migrate-data"
   },
   "devDependencies": {
     "concurrently": "^10.1.0"

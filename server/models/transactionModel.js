@@ -1,400 +1,362 @@
 import crypto from 'crypto'
 import { TRANSACTION_TYPES } from '../config/constants.js'
-import { getDB } from '../config/db.js'
-
-const TX_SELECT_SQL = `
-  SELECT
-    t.id,
-    t.user_id,
-    t.wallet_id,
-    w.label AS wallet_label,
-    t.to_wallet_id,
-    w2.label AS to_wallet_label,
-    t.type,
-    t.amount,
-    t.transfer_fee,
-    t.category,
-    t.note,
-    t.image_url,
-    t.date,
-    t.is_adjustment,
-    t.recurring_rule_id,
-    t.created_at,
-    t.updated_at
-  FROM transactions t
-  JOIN wallets w ON w.id = t.wallet_id
-  LEFT JOIN wallets w2 ON w2.id = t.to_wallet_id
-`
+import { getDB, nowIso } from '../config/db.js'
 
 function hydrateTx(row) {
   if (!row) return null
   return {
-    ...row,
+    id: row.id,
+    user_id: row.user_id,
+    wallet_id: row.wallet_id,
+    wallet_label: row.wallet_label,
+    to_wallet_id: row.to_wallet_id || null,
+    to_wallet_label: row.to_wallet_label || null,
+    type: row.type,
+    amount: Number(row.amount || 0),
     transfer_fee: Number(row.transfer_fee || 0),
+    category: row.category,
+    note: row.note ?? null,
+    image_url: row.image_url ?? null,
+    date: row.date,
     is_adjustment: Boolean(row.is_adjustment),
+    recurring_rule_id: row.recurring_rule_id ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
   }
 }
 
-function buildWhereClause(userId, filters = {}) {
-  const conditions = ['t.user_id = ?']
-  const params = [userId]
+function baseTxQuery(db) {
+  return db('transactions as t')
+    .join('wallets as w', 'w.id', 't.wallet_id')
+    .leftJoin('wallets as w2', 'w2.id', 't.to_wallet_id')
+    .select(
+      't.id',
+      't.user_id',
+      't.wallet_id',
+      'w.label as wallet_label',
+      't.to_wallet_id',
+      'w2.label as to_wallet_label',
+      't.type',
+      't.amount',
+      't.transfer_fee',
+      't.category',
+      't.note',
+      't.image_url',
+      't.date',
+      't.is_adjustment',
+      't.recurring_rule_id',
+      't.created_at',
+      't.updated_at',
+    )
+}
+
+function applyTxFilters(query, userId, filters = {}) {
+  query.where('t.user_id', userId)
 
   if (filters.wallet_id) {
-    conditions.push('(t.wallet_id = ? OR t.to_wallet_id = ?)')
-    params.push(filters.wallet_id, filters.wallet_id)
+    query.where(function () {
+      this.where('t.wallet_id', filters.wallet_id).orWhere('t.to_wallet_id', filters.wallet_id)
+    })
   }
 
   if (filters.category) {
-    conditions.push('LOWER(t.category) = LOWER(?)')
-    params.push(filters.category.trim())
+    query.whereRaw('LOWER(t.category) = ?', [filters.category.trim().toLowerCase()])
   }
 
   if (filters.type && TRANSACTION_TYPES.includes(filters.type)) {
-    conditions.push('t.type = ?')
-    params.push(filters.type)
+    query.where('t.type', filters.type)
   }
 
   if (filters.date_from) {
-    conditions.push('t.date >= ?')
-    params.push(filters.date_from)
+    query.where('t.date', '>=', filters.date_from)
   }
 
   if (filters.date_to) {
-    conditions.push('t.date <= ?')
-    params.push(filters.date_to)
+    query.where('t.date', '<=', filters.date_to)
   }
 
   if (filters.include_adjustments === false) {
-    conditions.push('t.is_adjustment = 0')
+    query.where('t.is_adjustment', false)
   }
 
   if (filters.search && filters.search.trim()) {
-    const term = `%${filters.search.trim()}%`
-    conditions.push(
-      "(LOWER(COALESCE(t.note, '')) LIKE LOWER(?) OR LOWER(t.category) LIKE LOWER(?))",
-    )
-    params.push(term, term)
+    const term = `%${filters.search.trim().toLowerCase()}%`
+    query.whereRaw("(LOWER(COALESCE(t.note, '')) LIKE ? OR LOWER(t.category) LIKE ?)", [term, term])
   }
 
-  return { whereClause: conditions.join(' AND '), params }
+  return query
 }
 
-export function listByUser(userId, filters = {}) {
-  const db = getDB()
-  const { whereClause, params } = buildWhereClause(userId, filters)
-
+export async function listByUser(userId, filters = {}, db = getDB()) {
   const limit = Math.min(Math.max(Number(filters.limit) || 25, 1), 100)
   const offset = Math.max(Number(filters.offset) || 0, 0)
 
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) AS total FROM transactions t WHERE ${whereClause}`)
-    .get(...params)
+  const countRow = await applyTxFilters(db('transactions as t'), userId, filters)
+    .count({ total: '*' })
+    .first()
 
-  const items = db
-    .prepare(
-      `
-      ${TX_SELECT_SQL}
-      WHERE ${whereClause}
-      ORDER BY t.date DESC, t.created_at DESC
-      LIMIT ? OFFSET ?
-      `,
-    )
-    .all(...params, limit, offset)
-    .map(hydrateTx)
+  const rows = await applyTxFilters(baseTxQuery(db), userId, filters)
+    .orderBy([
+      { column: 't.date', order: 'desc' },
+      { column: 't.created_at', order: 'desc' },
+    ])
+    .limit(limit)
+    .offset(offset)
 
   return {
-    items,
-    total: totalRow.total,
+    items: rows.map(hydrateTx),
+    total: Number(countRow?.total || 0),
     limit,
     offset,
   }
 }
 
-export function listAllForExport(userId, filters = {}) {
-  const db = getDB()
-  const { whereClause, params } = buildWhereClause(userId, filters)
-
-  return db
-    .prepare(
-      `
-      ${TX_SELECT_SQL}
-      WHERE ${whereClause}
-      ORDER BY t.date DESC, t.created_at DESC
-      `,
-    )
-    .all(...params)
-    .map(hydrateTx)
+export async function listAllForExport(userId, filters = {}, db = getDB()) {
+  const rows = await applyTxFilters(baseTxQuery(db), userId, filters).orderBy([
+    { column: 't.date', order: 'desc' },
+    { column: 't.created_at', order: 'desc' },
+  ])
+  return rows.map(hydrateTx)
 }
 
-export function findByIdForUser(id, userId) {
-  const db = getDB()
-  const row = db
-    .prepare(`${TX_SELECT_SQL} WHERE t.id = ? AND t.user_id = ?`)
-    .get(id, userId)
+export async function findByIdForUser(id, userId, db = getDB()) {
+  const row = await baseTxQuery(db).where({ 't.id': id, 't.user_id': userId }).first()
   return hydrateTx(row)
 }
 
-export function createTransaction({
-  userId,
-  walletId,
-  toWalletId = null,
-  type,
-  amount,
-  transferFee = 0,
-  category,
-  note = null,
-  imageUrl = null,
-  date,
-  isAdjustment = false,
-  recurringRuleId = null,
-}) {
-  const db = getDB()
-  const id = crypto.randomUUID()
-  db.prepare(
-    `
-    INSERT INTO transactions (
-      id, user_id, wallet_id, to_wallet_id, type, amount, transfer_fee,
-      category, note, image_url, date, is_adjustment, recurring_rule_id
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `,
-  ).run(
-    id,
+export async function createTransaction(
+  {
     userId,
     walletId,
-    type === 'transfer' ? toWalletId : null,
+    toWalletId = null,
     type,
     amount,
-    type === 'transfer' ? Number(transferFee || 0) : 0,
+    transferFee = 0,
+    category,
+    note = null,
+    imageUrl = null,
+    date,
+    isAdjustment = false,
+    recurringRuleId = null,
+  },
+  db = getDB(),
+) {
+  const id = crypto.randomUUID()
+  const now = nowIso()
+
+  await db('transactions').insert({
+    id,
+    user_id: userId,
+    wallet_id: walletId,
+    to_wallet_id: type === 'transfer' ? toWalletId : null,
+    type,
+    amount,
+    transfer_fee: type === 'transfer' ? Number(transferFee || 0) : 0,
     category,
     note,
-    imageUrl,
+    image_url: imageUrl,
     date,
-    isAdjustment ? 1 : 0,
-    recurringRuleId,
-  )
+    is_adjustment: Boolean(isAdjustment),
+    recurring_rule_id: recurringRuleId,
+    created_at: now,
+    updated_at: now,
+  })
 
-  return findByIdForUser(id, userId)
+  return findByIdForUser(id, userId, db)
 }
 
-export function updateTransaction(id, userId, updates) {
-  const db = getDB()
-  const sets = []
-  const params = []
-
-  const allowed = {
-    wallet_id: 'wallet_id',
-    to_wallet_id: 'to_wallet_id',
-    type: 'type',
-    amount: 'amount',
-    transfer_fee: 'transfer_fee',
-    category: 'category',
-    note: 'note',
-    date: 'date',
-  }
-
-  for (const [key, col] of Object.entries(allowed)) {
+export async function updateTransaction(id, userId, updates, db = getDB()) {
+  const allowed = [
+    'wallet_id',
+    'to_wallet_id',
+    'type',
+    'amount',
+    'transfer_fee',
+    'category',
+    'note',
+    'date',
+  ]
+  const patch = {}
+  for (const key of allowed) {
     if (Object.prototype.hasOwnProperty.call(updates, key)) {
-      sets.push(`${col} = ?`)
-      params.push(updates[key])
+      patch[key] = updates[key]
     }
   }
 
-  if (sets.length === 0) {
-    return findByIdForUser(id, userId)
+  if (Object.keys(patch).length === 0) {
+    return findByIdForUser(id, userId, db)
   }
 
-  sets.push("updated_at = datetime('now')")
-  params.push(id, userId)
+  patch.updated_at = nowIso()
 
-  const res = db
-    .prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`)
-    .run(...params)
-
-  if (res.changes === 0) return null
-  return findByIdForUser(id, userId)
+  const changed = await db('transactions').where({ id, user_id: userId }).update(patch)
+  if (changed === 0) return null
+  return findByIdForUser(id, userId, db)
 }
 
-export function deleteTransaction(id, userId) {
-  const db = getDB()
-  const existing = findByIdForUser(id, userId)
+export async function deleteTransaction(id, userId, db = getDB()) {
+  const existing = await findByIdForUser(id, userId, db)
   if (!existing) return null
-  db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').run(id, userId)
+  await db('transactions').where({ id, user_id: userId }).del()
   return existing
 }
 
-export function listCategoriesForUser(userId) {
-  const db = getDB()
-  return db
-    .prepare(
-      "SELECT DISTINCT category FROM transactions WHERE user_id = ? AND type != 'transfer' ORDER BY category ASC",
-    )
-    .all(userId)
-    .map((row) => row.category)
+export async function listCategoriesForUser(userId, db = getDB()) {
+  const rows = await db('transactions')
+    .distinct('category')
+    .where({ user_id: userId })
+    .whereNot({ type: 'transfer' })
+    .orderBy('category', 'asc')
+  return rows.map((row) => row.category)
 }
 
-export function findByImageUrlForUser(imageUrl, userId) {
-  const db = getDB()
-  return db
-    .prepare('SELECT id, image_url FROM transactions WHERE user_id = ? AND image_url = ? LIMIT 1')
-    .get(userId, imageUrl)
+export async function findByImageUrlForUser(imageUrl, userId, db = getDB()) {
+  return (
+    (await db('transactions')
+      .select('id', 'image_url')
+      .where({ user_id: userId, image_url: imageUrl })
+      .first()) || null
+  )
 }
 
-export function countByImageUrl(imageUrl) {
-  const db = getDB()
-  const row = db
-    .prepare('SELECT COUNT(*) AS cnt FROM transactions WHERE image_url = ?')
-    .get(imageUrl)
-  return row.cnt
+export async function countByImageUrl(imageUrl, db = getDB()) {
+  const row = await db('transactions')
+    .where({ image_url: imageUrl })
+    .count({ cnt: '*' })
+    .first()
+  return Number(row?.cnt || 0)
 }
 
-export function getSummaryByUser(userId, filters = {}) {
-  const db = getDB()
+export async function getSummaryByUser(userId, filters = {}, db = getDB()) {
   const includeAdjustments = filters.include_adjustments !== false
-  const { whereClause, params } = buildWhereClause(userId, {
-    wallet_id: filters.wallet_id,
-    date_from: filters.date_from,
-    date_to: filters.date_to,
-    include_adjustments: includeAdjustments,
-  })
+  const rows = await applyTxFilters(
+    db('transactions as t').select(
+      't.id',
+      't.wallet_id',
+      't.to_wallet_id',
+      't.type',
+      't.amount',
+      't.transfer_fee',
+      't.category',
+    ),
+    userId,
+    {
+      wallet_id: filters.wallet_id,
+      date_from: filters.date_from,
+      date_to: filters.date_to,
+      include_adjustments: includeAdjustments,
+    },
+  )
 
-  // Note: when wallet_id is set, a transfer fee only applies when this wallet is the SOURCE wallet
-  const feeExpr = filters.wallet_id
-    ? "CASE WHEN t.type = 'transfer' AND t.wallet_id = ? THEN t.transfer_fee ELSE 0 END"
-    : "CASE WHEN t.type = 'transfer' THEN t.transfer_fee ELSE 0 END"
-  const extraFeeParam = filters.wallet_id ? [filters.wallet_id] : []
+  const walletsQuery = db('wallets')
+    .select('id', 'label')
+    .where({ user_id: userId })
+    .orderBy('label', 'asc')
+  if (filters.wallet_id) {
+    walletsQuery.where({ id: filters.wallet_id })
+  }
+  const wallets = await walletsQuery
 
-  const totals = db
-    .prepare(
-      `
-      SELECT
-        COUNT(*) AS transaction_count,
-        COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS total_income,
-        COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) +
-          COALESCE(SUM(${feeExpr}), 0) AS total_expense,
-        COALESCE(SUM(${feeExpr}), 0) AS total_transfer_fees,
-        COALESCE(SUM(CASE WHEN t.type = 'transfer' THEN t.amount ELSE 0 END), 0) AS transfer_volume
-      FROM transactions t
-      WHERE ${whereClause}
-      `,
-    )
-    .get(...extraFeeParam, ...extraFeeParam, ...params)
+  let totalIncome = 0
+  let totalExpense = 0
+  let totalTransferFees = 0
+  let transferVolume = 0
 
-  // Category breakdown (expense + income rows; transfer fees grouped under 'Transfer Fee')
-  const regularCategories = db
-    .prepare(
-      `
-      SELECT
-        t.category,
-        t.type,
-        COUNT(*) AS transaction_count,
-        COALESCE(SUM(t.amount), 0) AS total_amount
-      FROM transactions t
-      WHERE ${whereClause} AND t.type IN ('expense', 'income')
-      GROUP BY t.category, t.type
-      ORDER BY total_amount DESC
-      `,
-    )
-    .all(...params)
+  const catMap = new Map()
+  const walletMap = new Map(
+    wallets.map((w) => [
+      w.id,
+      {
+        wallet_id: w.id,
+        wallet_label: w.label,
+        transaction_count: 0,
+        total_income: 0,
+        total_expense: 0,
+        net: 0,
+      },
+    ]),
+  )
 
-  const feeRow = db
-    .prepare(
-      `
-      SELECT
-        COUNT(*) AS transaction_count,
-        COALESCE(SUM(${feeExpr}), 0) AS total_amount
-      FROM transactions t
-      WHERE ${whereClause} AND t.type = 'transfer' AND t.transfer_fee > 0
-      `,
-    )
-    .get(...extraFeeParam, ...params)
-
-  const byCategory = [...regularCategories]
-  if (feeRow && feeRow.total_amount > 0) {
-    const existingFee = byCategory.find(
-      (c) => c.type === 'expense' && c.category.toLowerCase() === 'transfer fee',
-    )
-    if (existingFee) {
-      existingFee.total_amount += feeRow.total_amount
-      existingFee.transaction_count += feeRow.transaction_count
+  const addCat = (category, type, amount) => {
+    const key = `${type}::${category.toLowerCase()}`
+    const existing = catMap.get(key)
+    if (existing) {
+      existing.total_amount += amount
+      existing.transaction_count += 1
     } else {
-      byCategory.push({
-        category: 'Transfer Fee',
-        type: 'expense',
-        transaction_count: feeRow.transaction_count,
-        total_amount: feeRow.total_amount,
+      catMap.set(key, {
+        category,
+        type,
+        transaction_count: 1,
+        total_amount: amount,
       })
     }
-    byCategory.sort((a, b) => b.total_amount - a.total_amount)
   }
 
-  // Per-wallet activity breakdown in the filtered window
-  const walletConds = ['t.user_id = ?']
-  const walletParams = [userId]
-  if (filters.date_from) {
-    walletConds.push('t.date >= ?')
-    walletParams.push(filters.date_from)
-  }
-  if (filters.date_to) {
-    walletConds.push('t.date <= ?')
-    walletParams.push(filters.date_to)
-  }
-  if (!includeAdjustments) {
-    walletConds.push('t.is_adjustment = 0')
-  }
-  const txWindowWhere = walletConds.join(' AND ')
+  for (const row of rows) {
+    const amount = Number(row.amount || 0)
+    const fee = Number(row.transfer_fee || 0)
 
-  const walletFilterSql = filters.wallet_id ? 'AND w.id = ?' : ''
-  const walletFilterParam = filters.wallet_id ? [filters.wallet_id] : []
+    if (row.type === 'income') {
+      totalIncome += amount
+      addCat(row.category, 'income', amount)
+      const w = walletMap.get(row.wallet_id)
+      if (w) {
+        w.transaction_count += 1
+        w.total_income += amount
+        w.net += amount
+      }
+    } else if (row.type === 'expense') {
+      totalExpense += amount
+      addCat(row.category, 'expense', amount)
+      const w = walletMap.get(row.wallet_id)
+      if (w) {
+        w.transaction_count += 1
+        w.total_expense += amount
+        w.net -= amount
+      }
+    } else if (row.type === 'transfer') {
+      transferVolume += amount
+      const feeApplies = !filters.wallet_id || row.wallet_id === filters.wallet_id
+      if (fee > 0 && feeApplies) {
+        totalExpense += fee
+        totalTransferFees += fee
+        addCat('Transfer Fee', 'expense', fee)
+      }
+      const src = walletMap.get(row.wallet_id)
+      if (src) {
+        src.transaction_count += 1
+        src.total_expense += fee
+        src.net -= amount + fee
+      }
+      const dst = row.to_wallet_id ? walletMap.get(row.to_wallet_id) : null
+      if (dst) {
+        dst.transaction_count += 1
+        dst.net += amount
+      }
+    }
+  }
 
-  const byWallet = db
-    .prepare(
-      `
-      SELECT
-        w.id AS wallet_id,
-        w.label AS wallet_label,
-        COUNT(t.id) AS transaction_count,
-        COALESCE(SUM(CASE WHEN t.type = 'income' AND t.wallet_id = w.id THEN t.amount ELSE 0 END), 0) AS total_income,
-        COALESCE(SUM(CASE
-          WHEN t.type = 'expense' AND t.wallet_id = w.id THEN t.amount
-          WHEN t.type = 'transfer' AND t.wallet_id = w.id THEN t.transfer_fee
-          ELSE 0
-        END), 0) AS total_expense,
-        COALESCE(SUM(CASE
-          WHEN t.type = 'income' AND t.wallet_id = w.id THEN t.amount
-          WHEN t.type = 'expense' AND t.wallet_id = w.id THEN -t.amount
-          WHEN t.type = 'transfer' AND t.wallet_id = w.id THEN -(t.amount + t.transfer_fee)
-          WHEN t.type = 'transfer' AND t.to_wallet_id = w.id THEN t.amount
-          ELSE 0
-        END), 0) AS net
-      FROM wallets w
-      LEFT JOIN transactions t
-        ON (t.wallet_id = w.id OR t.to_wallet_id = w.id)
-        AND ${txWindowWhere}
-      WHERE w.user_id = ? ${walletFilterSql}
-      GROUP BY w.id
-      ORDER BY w.label ASC
-      `,
-    )
-    .all(...walletParams, userId, ...walletFilterParam)
+  const byCategory = Array.from(catMap.values()).sort((a, b) => b.total_amount - a.total_amount)
+  const byWallet = Array.from(walletMap.values())
 
   return {
-    transaction_count: totals.transaction_count,
-    total_income: totals.total_income,
-    total_expense: totals.total_expense,
-    total_transfer_fees: totals.total_transfer_fees,
-    transfer_volume: totals.transfer_volume,
-    net: totals.total_income - totals.total_expense,
+    transaction_count: rows.length,
+    total_income: Math.round(totalIncome * 10000) / 10000,
+    total_expense: Math.round(totalExpense * 10000) / 10000,
+    total_transfer_fees: Math.round(totalTransferFees * 10000) / 10000,
+    transfer_volume: Math.round(transferVolume * 10000) / 10000,
+    net: Math.round((totalIncome - totalExpense) * 10000) / 10000,
     by_category: byCategory,
     by_wallet: byWallet,
   }
 }
 
-export function getMonthlyTrendByUser(
+export async function getMonthlyTrendByUser(
   userId,
   { months = 6, wallet_id, include_adjustments = true, endMonth } = {},
+  db = getDB(),
 ) {
-  const db = getDB()
   const count = Math.min(Math.max(Number(months) || 6, 1), 24)
 
   const now = new Date()
@@ -417,47 +379,51 @@ export function getMonthlyTrendByUser(
   const lastDate = new Date(Date.UTC(endYear, endMon, 0))
   const dateTo = `${endYear}-${String(endMon).padStart(2, '0')}-${String(lastDate.getUTCDate()).padStart(2, '0')}`
 
-  const { whereClause, params } = buildWhereClause(userId, {
-    wallet_id,
-    date_from: dateFrom,
-    date_to: dateTo,
-    include_adjustments,
-  })
+  const rows = await applyTxFilters(
+    db('transactions as t').select('t.date', 't.type', 't.amount', 't.transfer_fee', 't.wallet_id'),
+    userId,
+    {
+      wallet_id,
+      date_from: dateFrom,
+      date_to: dateTo,
+      include_adjustments,
+    },
+  )
 
-  const feeExpr = wallet_id
-    ? "CASE WHEN t.type = 'transfer' AND t.wallet_id = ? THEN t.transfer_fee ELSE 0 END"
-    : "CASE WHEN t.type = 'transfer' THEN t.transfer_fee ELSE 0 END"
-  const extraFeeParam = wallet_id ? [wallet_id] : []
+  const byMonth = new Map(
+    monthKeys.map((month) => [
+      month,
+      { month, total_income: 0, total_expense: 0, net: 0, transfer_volume: 0 },
+    ]),
+  )
 
-  const rows = db
-    .prepare(
-      `
-      SELECT
-        substr(t.date, 1, 7) AS month,
-        COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS total_income,
-        COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) +
-          COALESCE(SUM(${feeExpr}), 0) AS total_expense,
-        COALESCE(SUM(CASE WHEN t.type = 'transfer' THEN t.amount ELSE 0 END), 0) AS transfer_volume
-      FROM transactions t
-      WHERE ${whereClause}
-      GROUP BY substr(t.date, 1, 7)
-      `,
-    )
-    .all(...extraFeeParam, ...params)
+  for (const row of rows) {
+    const bucket = byMonth.get(String(row.date || '').slice(0, 7))
+    if (!bucket) continue
+    const amount = Number(row.amount || 0)
+    const fee = Number(row.transfer_fee || 0)
 
-  const byMonth = new Map(rows.map((r) => [r.month, r]))
+    if (row.type === 'income') {
+      bucket.total_income += amount
+    } else if (row.type === 'expense') {
+      bucket.total_expense += amount
+    } else if (row.type === 'transfer') {
+      bucket.transfer_volume += amount
+      const feeApplies = !wallet_id || row.wallet_id === wallet_id
+      if (fee > 0 && feeApplies) {
+        bucket.total_expense += fee
+      }
+    }
+  }
 
   return monthKeys.map((month) => {
-    const row = byMonth.get(month)
-    const totalIncome = row ? Number(row.total_income) : 0
-    const totalExpense = row ? Number(row.total_expense) : 0
-    const transferVolume = row ? Number(row.transfer_volume) : 0
+    const b = byMonth.get(month)
     return {
       month,
-      total_income: totalIncome,
-      total_expense: totalExpense,
-      net: totalIncome - totalExpense,
-      transfer_volume: transferVolume,
+      total_income: Math.round(b.total_income * 10000) / 10000,
+      total_expense: Math.round(b.total_expense * 10000) / 10000,
+      net: Math.round((b.total_income - b.total_expense) * 10000) / 10000,
+      transfer_volume: Math.round(b.transfer_volume * 10000) / 10000,
     }
   })
 }

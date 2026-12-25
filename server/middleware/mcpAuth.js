@@ -1,6 +1,6 @@
 import * as apiTokenModel from '../models/apiTokenModel.js'
 
-export function requireMcpAuth(req, res, next) {
+export async function requireMcpAuth(req, res, next) {
   const header = req.headers.authorization || ''
   if (!header.startsWith('Bearer ')) {
     return res.status(401).json({
@@ -11,7 +11,7 @@ export function requireMcpAuth(req, res, next) {
   }
 
   const rawToken = header.slice(7).trim()
-  const match = apiTokenModel.findUserByRawToken(rawToken)
+  const match = await apiTokenModel.findUserByRawToken(rawToken)
   if (!match) {
     return res.status(401).json({
       jsonrpc: '2.0',

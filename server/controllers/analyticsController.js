@@ -20,33 +20,36 @@ function getMonthBounds(monthStr) {
   }
 }
 
-export function getOverview(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
+export async function getOverview(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
   const { month, date_from, date_to } = getMonthBounds(
     typeof req.query?.month === 'string' ? req.query.month : undefined,
   )
-  const walletId = typeof req.query?.wallet_id === 'string' && req.query.wallet_id ? req.query.wallet_id : undefined
+  const walletId =
+    typeof req.query?.wallet_id === 'string' && req.query.wallet_id
+      ? req.query.wallet_id
+      : undefined
   const includeAdjustments =
     req.query?.include_adjustments === 'false' || req.query?.include_adjustments === '0'
       ? false
       : true
 
-  const summary = transactionModel.getSummaryByUser(req.user.id, {
-    date_from,
-    date_to,
-    wallet_id: walletId,
-    include_adjustments: includeAdjustments,
-  })
+  const [summary, budgetStatus, wallets] = await Promise.all([
+    transactionModel.getSummaryByUser(req.user.id, {
+      date_from,
+      date_to,
+      wallet_id: walletId,
+      include_adjustments: includeAdjustments,
+    }),
+    budgetModel.getBudgetStatusForMonth(req.user.id, {
+      month,
+      wallet_id: walletId,
+      include_adjustments: includeAdjustments,
+    }),
+    walletModel.listByUser(req.user.id),
+  ])
 
-  const budgetStatus = budgetModel.getBudgetStatusForMonth(req.user.id, {
-    month,
-    wallet_id: walletId,
-    include_adjustments: includeAdjustments,
-  })
-
-  const budgetMap = new Map(
-    budgetStatus.categories.map((b) => [b.category.toLowerCase(), b]),
-  )
+  const budgetMap = new Map(budgetStatus.categories.map((b) => [b.category.toLowerCase(), b]))
 
   const expenseCategories = summary.by_category
     .filter((row) => row.type === 'expense')
@@ -71,8 +74,6 @@ export function getOverview(req, res) {
         10
       : null
 
-  const wallets = walletModel.listByUser(req.user.id)
-
   return res.json({
     month,
     date_from,
@@ -93,17 +94,20 @@ export function getOverview(req, res) {
   })
 }
 
-export function getTrend(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
+export async function getTrend(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
   const months = Number(req.query?.months) || 6
-  const walletId = typeof req.query?.wallet_id === 'string' && req.query.wallet_id ? req.query.wallet_id : undefined
+  const walletId =
+    typeof req.query?.wallet_id === 'string' && req.query.wallet_id
+      ? req.query.wallet_id
+      : undefined
   const endMonth = typeof req.query?.end_month === 'string' ? req.query.end_month : undefined
   const includeAdjustments =
     req.query?.include_adjustments === 'false' || req.query?.include_adjustments === '0'
       ? false
       : true
 
-  const series = transactionModel.getMonthlyTrendByUser(req.user.id, {
+  const series = await transactionModel.getMonthlyTrendByUser(req.user.id, {
     months,
     wallet_id: walletId,
     include_adjustments: includeAdjustments,

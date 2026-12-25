@@ -1,25 +1,34 @@
 import crypto from 'crypto'
-import { getDB } from '../config/db.js'
+import { getDB, nowIso } from '../config/db.js'
 
-export function findByUsername(username) {
-  const db = getDB()
-  return db
-    .prepare('SELECT id, username, password_hash, created_at FROM users WHERE LOWER(username) = LOWER(?)')
-    .get(username)
-}
-
-export function findById(id) {
-  const db = getDB()
-  return db.prepare('SELECT id, username, created_at FROM users WHERE id = ?').get(id)
-}
-
-export function createUser({ username, passwordHash }) {
-  const db = getDB()
-  const id = crypto.randomUUID()
-  db.prepare('INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)').run(
-    id,
-    username,
-    passwordHash,
+export async function findByUsername(username, db = getDB()) {
+  const lower = String(username || '').trim().toLowerCase()
+  return (
+    (await db('users')
+      .select('id', 'username', 'password_hash', 'created_at')
+      .where({ username_lower: lower })
+      .first()) || null
   )
-  return findById(id)
+}
+
+export async function findById(id, db = getDB()) {
+  return (
+    (await db('users').select('id', 'username', 'created_at').where({ id }).first()) || null
+  )
+}
+
+export async function createUser({ username, passwordHash }, db = getDB()) {
+  const id = crypto.randomUUID()
+  const trimmed = username.trim()
+  const now = nowIso()
+
+  await db('users').insert({
+    id,
+    username: trimmed,
+    username_lower: trimmed.toLowerCase(),
+    password_hash: passwordHash,
+    created_at: now,
+  })
+
+  return findById(id, db)
 }

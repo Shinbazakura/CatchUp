@@ -1,34 +1,123 @@
+x-catchup-common: &catchup-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  ports:
+    - "${PORT:-5000}:5000"
+  volumes:
+    - catchup_data:/data
+
+x-catchup-env: &catchup-env
+  PORT: "5000"
+  NODE_ENV: production
+  JWT_SECRET: "${JWT_SECRET:-change-me-to-a-long-random-secret}"
+  JWT_EXPIRES_IN: "${JWT_EXPIRES_IN:-7d}"
+  APP_PUBLIC_URL: "${APP_PUBLIC_URL:-http://localhost:5000}"
+  APP_CURRENCY: "${APP_CURRENCY:-IDR}"
+  APP_LOCALE: "${APP_LOCALE:-id-ID}"
+  ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
+  LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
+  LLM_API_KEY: "${LLM_API_KEY:-}"
+  LLM_MODEL: "${LLM_MODEL:-gpt-4o-mini}"
+  LLM_MOCK: "${LLM_MOCK:-false}"
+  LLM_TIMEOUT_MS: "${LLM_TIMEOUT_MS:-45000}"
+  LLM_CONCURRENCY: "${LLM_CONCURRENCY:-2}"
+  BACKLOG_NUDGE_WEBHOOK_URL: "${BACKLOG_NUDGE_WEBHOOK_URL:-}"
+  BACKLOG_NUDGE_STALE_HOURS: "${BACKLOG_NUDGE_STALE_HOURS:-24}"
+  BACKLOG_NUDGE_COOLDOWN_HOURS: "${BACKLOG_NUDGE_COOLDOWN_HOURS:-24}"
+  UPLOADS_DIR: /data/uploads
+
 services:
+  # Default single-container mode (SQLite) — run with: docker compose up -d --build
   catchup:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    <<: *catchup-common
     container_name: catchup
-    restart: unless-stopped
-    ports:
-      - "${PORT:-5000}:5000"
+    profiles: ["", "sqlite"]
     environment:
-      PORT: "5000"
-      NODE_ENV: production
-      JWT_SECRET: "${JWT_SECRET:-change-me-to-a-long-random-secret}"
-      JWT_EXPIRES_IN: "${JWT_EXPIRES_IN:-7d}"
-      APP_PUBLIC_URL: "${APP_PUBLIC_URL:-http://localhost:5000}"
-      APP_CURRENCY: "${APP_CURRENCY:-IDR}"
-      APP_LOCALE: "${APP_LOCALE:-id-ID}"
-      ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
-      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
-      LLM_API_KEY: "${LLM_API_KEY:-}"
-      LLM_MODEL: "${LLM_MODEL:-gpt-4o-mini}"
-      LLM_MOCK: "${LLM_MOCK:-false}"
-      LLM_TIMEOUT_MS: "${LLM_TIMEOUT_MS:-45000}"
-      LLM_CONCURRENCY: "${LLM_CONCURRENCY:-2}"
-      BACKLOG_NUDGE_WEBHOOK_URL: "${BACKLOG_NUDGE_WEBHOOK_URL:-}"
-      BACKLOG_NUDGE_STALE_HOURS: "${BACKLOG_NUDGE_STALE_HOURS:-24}"
-      BACKLOG_NUDGE_COOLDOWN_HOURS: "${BACKLOG_NUDGE_COOLDOWN_HOURS:-24}"
+      <<: *catchup-env
+      DB_CLIENT: "${DB_CLIENT:-sqlite}"
+      DATABASE_URL: "${DATABASE_URL:-}"
       DB_PATH: /data/catchup.db
-      UPLOADS_DIR: /data/uploads
+      DB_HOST: "${DB_HOST:-}"
+      DB_PORT: "${DB_PORT:-}"
+      DB_USER: "${DB_USER:-}"
+      DB_PASSWORD: "${DB_PASSWORD:-}"
+      DB_NAME: "${DB_NAME:-}"
+      DB_SSL: "${DB_SSL:-false}"
+
+  # PostgreSQL profile — run with: docker compose --profile postgres up -d --build
+  postgres:
+    image: postgres:16-alpine
+    container_name: catchup-postgres-db
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${DB_USER:-catchup}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:-catchup_secret}"
+      POSTGRES_DB: "${DB_NAME:-catchup}"
     volumes:
-      - catchup_data:/data
+      - catchup_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-catchup} -d ${DB_NAME:-catchup}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  catchup-postgres:
+    <<: *catchup-common
+    container_name: catchup-postgres
+    profiles: ["postgres"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *catchup-env
+      DB_CLIENT: postgres
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-catchup}"
+      DB_PASSWORD: "${DB_PASSWORD:-catchup_secret}"
+      DB_NAME: "${DB_NAME:-catchup}"
+      DB_SSL: "false"
+
+  # MySQL profile — run with: docker compose --profile mysql up -d --build
+  mysql:
+    image: mysql:8.4
+    container_name: catchup-mysql-db
+    profiles: ["mysql"]
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-catchup_root_secret}"
+      MYSQL_DATABASE: "${DB_NAME:-catchup}"
+      MYSQL_USER: "${DB_USER:-catchup}"
+      MYSQL_PASSWORD: "${DB_PASSWORD:-catchup_secret}"
+    volumes:
+      - catchup_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u${DB_USER:-catchup}", "-p${DB_PASSWORD:-catchup_secret}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  catchup-mysql:
+    <<: *catchup-common
+    container_name: catchup-mysql
+    profiles: ["mysql"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      <<: *catchup-env
+      DB_CLIENT: mysql
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: "${DB_USER:-catchup}"
+      DB_PASSWORD: "${DB_PASSWORD:-catchup_secret}"
+      DB_NAME: "${DB_NAME:-catchup}"
+      DB_SSL: "false"
 
 volumes:
   catchup_data:
+  catchup_pg_data:
+  catchup_mysql_data:

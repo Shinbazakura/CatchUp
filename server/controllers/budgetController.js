@@ -1,16 +1,19 @@
 import * as budgetModel from '../models/budgetModel.js'
 import { processDueRecurringRules } from '../services/schedulerService.js'
 
-export function listBudgets(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
+export async function listBudgets(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
   const month = typeof req.query?.month === 'string' ? req.query.month : undefined
-  const walletId = typeof req.query?.wallet_id === 'string' && req.query.wallet_id ? req.query.wallet_id : undefined
+  const walletId =
+    typeof req.query?.wallet_id === 'string' && req.query.wallet_id
+      ? req.query.wallet_id
+      : undefined
   const includeAdjustments =
     req.query?.include_adjustments === 'false' || req.query?.include_adjustments === '0'
       ? false
       : true
 
-  const status = budgetModel.getBudgetStatusForMonth(req.user.id, {
+  const status = await budgetModel.getBudgetStatusForMonth(req.user.id, {
     month,
     wallet_id: walletId,
     include_adjustments: includeAdjustments,
@@ -18,7 +21,7 @@ export function listBudgets(req, res) {
   return res.json(status)
 }
 
-export function upsertBudget(req, res) {
+export async function upsertBudget(req, res) {
   const rawCategory = req.body?.category
   const category =
     rawCategory === null || rawCategory === undefined || String(rawCategory).trim() === ''
@@ -41,7 +44,7 @@ export function upsertBudget(req, res) {
     return res.status(400).json({ error: 'Monthly limit must be a number greater than 0' })
   }
 
-  const budget = budgetModel.upsertBudget({
+  const budget = await budgetModel.upsertBudget({
     userId: req.user.id,
     category,
     monthlyLimit: Math.round(monthlyLimit * 100) / 100,
@@ -50,8 +53,8 @@ export function upsertBudget(req, res) {
   return res.json({ budget })
 }
 
-export function deleteBudget(req, res) {
-  const deleted = budgetModel.deleteBudget(req.params.id, req.user.id)
+export async function deleteBudget(req, res) {
+  const deleted = await budgetModel.deleteBudget(req.params.id, req.user.id)
   if (!deleted) {
     return res.status(404).json({ error: 'Budget not found' })
   }

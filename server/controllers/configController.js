@@ -1,4 +1,5 @@
 import { PRESET_CATEGORIES } from '../config/constants.js'
+import { getDbClient } from '../config/db.js'
 import { getConfig } from '../config/env.js'
 
 export function getPublicConfig(_req, res) {
@@ -11,5 +12,6 @@ export function getPublicConfig(_req, res) {
     presetCategories: PRESET_CATEGORIES,
     nudgeStaleHours: config.nudgeStaleHours,
     webhookConfigured: Boolean(config.nudgeWebhookUrl),
+    dbClient: getDbClient(),
   })
 }

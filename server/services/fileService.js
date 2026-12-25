@@ -15,6 +15,16 @@ const MIME_TO_EXT = {
   'image/heif': '.heif',
 }
 
+export const ALLOWED_IMAGE_EXTS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.heic',
+  '.heif',
+])
+
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // 10 MB
 
 export function toImageUrl(filename) {
@@ -56,7 +66,9 @@ export function saveBase64Image({ base64Data, mimeType, filenameHint = '' }) {
   }
 
   if (!MIME_TO_EXT[detectedMime]) {
-    throw new Error('Unsupported mime_type. Allowed: image/jpeg, image/png, image/webp, image/gif, image/heic')
+    throw new Error(
+      'Unsupported mime_type. Allowed: image/jpeg, image/png, image/webp, image/gif, image/heic',
+    )
   }
 
   const buffer = Buffer.from(cleanBase64, 'base64')
@@ -83,10 +95,12 @@ export function saveBase64Image({ base64Data, mimeType, filenameHint = '' }) {
   return { filename, imageUrl: toImageUrl(filename), bytes: buffer.length }
 }
 
-export function deleteUploadIfUnused(imageUrl) {
+export async function deleteUploadIfUnused(imageUrl) {
   if (!imageUrl) return false
-  const txCount = transactionModel.countByImageUrl(imageUrl)
-  const inboxCount = reviewInboxModel.countActiveByImageUrl(imageUrl)
+  const [txCount, inboxCount] = await Promise.all([
+    transactionModel.countByImageUrl(imageUrl),
+    reviewInboxModel.countActiveByImageUrl(imageUrl),
+  ])
   if (txCount > 0 || inboxCount > 0) return false
 
   const filename = extractFilename(imageUrl)

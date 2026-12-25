@@ -1,11 +1,14 @@
+import crypto from 'crypto'
 import { getDB } from '../config/db.js'
+import * as jobLockModel from '../models/jobLockModel.js'
 import * as recurringRuleModel from '../models/recurringRuleModel.js'
 import * as reviewInboxModel from '../models/reviewInboxModel.js'
 import * as transactionModel from '../models/transactionModel.js'
+import { sweepStalePhotoLeases } from './backlogWorker.js'
 import { checkAndSendBacklogNudges } from './nudgeService.js'
 
+const INSTANCE_ID = `sched-${crypto.randomUUID().slice(0, 12)}`
 const MAX_CATCHUP_PER_RULE = 36
-let isProcessing = false
 let intervalHandle = null
 
 export function getTodayDateString() {
@@ -48,84 +51,96 @@ export function computeNextRunDate(currentDateStr, cadence, anchorDay) {
   throw new Error(`Unsupported cadence: ${cadence}`)
 }
 
-export function executeRuleOccurrence(rule, occurrenceDate) {
+export async function executeRuleOccurrence(rule, occurrenceDate) {
   const db = getDB()
-  const runTx = db.transaction(() => {
+  return db.transaction(async (trx) => {
     let transaction = null
     let inboxItem = null
 
     if (rule.execution_mode === 'auto_log') {
-      transaction = transactionModel.createTransaction({
-        userId: rule.user_id,
-        walletId: rule.wallet_id,
-        toWalletId: rule.type === 'transfer' ? rule.to_wallet_id : null,
-        type: rule.type,
-        amount: rule.amount,
-        transferFee: rule.type === 'transfer' ? rule.transfer_fee : 0,
-        category: rule.type === 'transfer' ? 'Transfer' : rule.category,
-        note: rule.note,
-        date: occurrenceDate,
-        recurringRuleId: rule.id,
-      })
-    } else {
-      inboxItem = reviewInboxModel.createInboxItem({
-        userId: rule.user_id,
-        source: 'recurring',
-        imageUrl: null,
-        llmResult: null,
-        draftPayload: {
-          wallet_id: rule.wallet_id,
-          to_wallet_id: rule.type === 'transfer' ? rule.to_wallet_id : null,
+      transaction = await transactionModel.createTransaction(
+        {
+          userId: rule.user_id,
+          walletId: rule.wallet_id,
+          toWalletId: rule.type === 'transfer' ? rule.to_wallet_id : null,
           type: rule.type,
           amount: rule.amount,
-          transfer_fee: rule.type === 'transfer' ? rule.transfer_fee : 0,
+          transferFee: rule.type === 'transfer' ? rule.transfer_fee : 0,
           category: rule.type === 'transfer' ? 'Transfer' : rule.category,
           note: rule.note,
           date: occurrenceDate,
+          recurringRuleId: rule.id,
         },
-        sourceMetadata: {
-          rule_id: rule.id,
-          cadence: rule.cadence,
-          wallet_label: rule.wallet_label,
-          to_wallet_label: rule.to_wallet_label || null,
+        trx,
+      )
+    } else {
+      inboxItem = await reviewInboxModel.createInboxItem(
+        {
+          userId: rule.user_id,
+          source: 'recurring',
+          imageUrl: null,
+          llmResult: null,
+          draftPayload: {
+            wallet_id: rule.wallet_id,
+            to_wallet_id: rule.type === 'transfer' ? rule.to_wallet_id : null,
+            type: rule.type,
+            amount: rule.amount,
+            transfer_fee: rule.type === 'transfer' ? rule.transfer_fee : 0,
+            category: rule.type === 'transfer' ? 'Transfer' : rule.category,
+            note: rule.note,
+            date: occurrenceDate,
+          },
+          sourceMetadata: {
+            rule_id: rule.id,
+            cadence: rule.cadence,
+            wallet_label: rule.wallet_label,
+            to_wallet_label: rule.to_wallet_label || null,
+          },
+          recurringRuleId: rule.id,
         },
-        recurringRuleId: rule.id,
-      })
+        trx,
+      )
     }
 
     const nextRunDate = computeNextRunDate(occurrenceDate, rule.cadence, rule.anchor_day)
     const shouldStayActive = !rule.end_date || nextRunDate <= rule.end_date
-    recurringRuleModel.markRuleAdvanced(rule.id, {
-      nextRunDate,
-      isActive: shouldStayActive,
-    })
+    await recurringRuleModel.markRuleAdvanced(
+      rule.id,
+      {
+        nextRunDate,
+        isActive: shouldStayActive,
+      },
+      trx,
+    )
 
     return { transaction, inboxItem, nextRunDate, isActive: shouldStayActive }
   })
-
-  return runTx()
 }
 
-export function processDueRecurringRules({ userId = null, today = getTodayDateString() } = {}) {
-  if (isProcessing) return 0
-  isProcessing = true
+export async function processDueRecurringRules({
+  userId = null,
+  today = getTodayDateString(),
+} = {}) {
+  const lockKey = userId ? `recurring_user_${userId}` : 'recurring_scheduler'
+  const acquired = await jobLockModel.acquireLease(lockKey, INSTANCE_ID, 60000)
+  if (!acquired) return 0
 
   let generated = 0
   try {
-    const dueRules = recurringRuleModel.findDueRules(today, userId)
+    const dueRules = await recurringRuleModel.findDueRules(today, userId)
     for (const initialRule of dueRules) {
       let rule = initialRule
       let iterations = 0
       while (rule.is_active && rule.next_run_date <= today && iterations < MAX_CATCHUP_PER_RULE) {
         if (rule.end_date && rule.next_run_date > rule.end_date) {
-          recurringRuleModel.markRuleAdvanced(rule.id, {
+          await recurringRuleModel.markRuleAdvanced(rule.id, {
             nextRunDate: rule.next_run_date,
             isActive: false,
           })
           break
         }
 
-        const result = executeRuleOccurrence(rule, rule.next_run_date)
+        const result = await executeRuleOccurrence(rule, rule.next_run_date)
         generated++
         iterations++
         rule = {
@@ -136,34 +151,40 @@ export function processDueRecurringRules({ userId = null, today = getTodayDateSt
       }
     }
   } finally {
-    isProcessing = false
+    await jobLockModel.releaseLease(lockKey, INSTANCE_ID)
   }
 
   return generated
 }
 
-export function startScheduler() {
-  if (intervalHandle) return
+async function runScheduledTick() {
   try {
-    processDueRecurringRules()
+    await processDueRecurringRules()
   } catch (err) {
-    console.error('[CatchUp] Initial recurring check error:', err.message)
+    console.error('[CatchUp] Scheduled recurring check error:', err.message)
   }
 
-  checkAndSendBacklogNudges().catch((err) => {
-    console.warn('[CatchUp] Initial nudge check warning:', err.message)
-  })
+  try {
+    await sweepStalePhotoLeases()
+  } catch (err) {
+    console.warn('[CatchUp] Stale photo lease sweep warning:', err.message)
+  }
 
-  // Run hourly for due recurring bills and stale backlog webhook nudges
+  try {
+    await checkAndSendBacklogNudges()
+  } catch (err) {
+    console.warn('[CatchUp] Scheduled nudge check warning:', err.message)
+  }
+}
+
+export function startScheduler() {
+  if (intervalHandle) return
+
+  void runScheduledTick()
+
+  // Run hourly for due recurring bills, stale photo leases, and webhook nudges
   intervalHandle = setInterval(() => {
-    try {
-      processDueRecurringRules()
-    } catch (err) {
-      console.error('[CatchUp] Hourly recurring check error:', err.message)
-    }
-    checkAndSendBacklogNudges().catch((err) => {
-      console.warn('[CatchUp] Hourly nudge check warning:', err.message)
-    })
+    void runScheduledTick()
   }, 60 * 60 * 1000)
 
   if (typeof intervalHandle.unref === 'function') {

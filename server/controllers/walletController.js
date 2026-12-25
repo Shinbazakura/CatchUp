@@ -9,13 +9,13 @@ function parseBalance(raw, { defaultValue = 0 } = {}) {
   return { ok: true, value: Math.round(num * 100) / 100 }
 }
 
-export function listWallets(req, res) {
-  processDueRecurringRules({ userId: req.user.id })
-  const wallets = walletModel.listByUser(req.user.id)
+export async function listWallets(req, res) {
+  await processDueRecurringRules({ userId: req.user.id })
+  const wallets = await walletModel.listByUser(req.user.id)
   return res.json({ wallets })
 }
 
-export function createWallet(req, res) {
+export async function createWallet(req, res) {
   const label = typeof req.body?.label === 'string' ? req.body.label.trim() : ''
   if (!label) {
     return res.status(400).json({ error: 'Wallet label is required' })
@@ -29,12 +29,12 @@ export function createWallet(req, res) {
     return res.status(400).json({ error: 'Opening balance must be a valid number' })
   }
 
-  const duplicate = walletModel.findByLabelForUser(label, req.user.id)
+  const duplicate = await walletModel.findByLabelForUser(label, req.user.id)
   if (duplicate) {
     return res.status(409).json({ error: `A wallet named "${duplicate.label}" already exists` })
   }
 
-  const wallet = walletModel.createWallet({
+  const wallet = await walletModel.createWallet({
     userId: req.user.id,
     label,
     initialBalance: parsedInit.value,
@@ -42,9 +42,9 @@ export function createWallet(req, res) {
   return res.status(201).json({ wallet })
 }
 
-export function updateWallet(req, res) {
+export async function updateWallet(req, res) {
   const { id } = req.params
-  const existing = walletModel.findByIdForUser(id, req.user.id)
+  const existing = await walletModel.findByIdForUser(id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Wallet not found' })
   }
@@ -59,7 +59,7 @@ export function updateWallet(req, res) {
     if (label.length > 60) {
       return res.status(400).json({ error: 'Wallet label must be 60 characters or fewer' })
     }
-    const duplicate = walletModel.findByLabelForUser(label, req.user.id, id)
+    const duplicate = await walletModel.findByLabelForUser(label, req.user.id, id)
     if (duplicate) {
       return res.status(409).json({ error: `A wallet named "${duplicate.label}" already exists` })
     }
@@ -78,16 +78,16 @@ export function updateWallet(req, res) {
     return res.status(400).json({ error: 'Provide label or initial_balance to update' })
   }
 
-  const wallet = walletModel.updateWallet(id, req.user.id, updates)
+  const wallet = await walletModel.updateWallet(id, req.user.id, updates)
   return res.json({ wallet })
 }
 
 export const renameWallet = updateWallet
 
-export function reconcileWallet(req, res) {
+export async function reconcileWallet(req, res) {
   const { id } = req.params
-  processDueRecurringRules({ userId: req.user.id })
-  const existing = walletModel.findByIdForUser(id, req.user.id)
+  await processDueRecurringRules({ userId: req.user.id })
+  const existing = await walletModel.findByIdForUser(id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Wallet not found' })
   }
@@ -121,7 +121,7 @@ export function reconcileWallet(req, res) {
     })
   }
 
-  const adjustmentTransaction = transactionModel.createTransaction({
+  const adjustmentTransaction = await transactionModel.createTransaction({
     userId: req.user.id,
     walletId: existing.id,
     type: diff > 0 ? 'income' : 'expense',
@@ -132,7 +132,7 @@ export function reconcileWallet(req, res) {
     isAdjustment: true,
   })
 
-  const updatedWallet = walletModel.findByIdForUser(existing.id, req.user.id)
+  const updatedWallet = await walletModel.findByIdForUser(existing.id, req.user.id)
   return res.status(201).json({
     wallet: updatedWallet,
     adjustment_transaction: adjustmentTransaction,
@@ -140,9 +140,9 @@ export function reconcileWallet(req, res) {
   })
 }
 
-export function deleteWallet(req, res) {
+export async function deleteWallet(req, res) {
   const { id } = req.params
-  const existing = walletModel.findByIdForUser(id, req.user.id)
+  const existing = await walletModel.findByIdForUser(id, req.user.id)
   if (!existing) {
     return res.status(404).json({ error: 'Wallet not found' })
   }
@@ -163,6 +163,6 @@ export function deleteWallet(req, res) {
     })
   }
 
-  walletModel.deleteWallet(id, req.user.id)
+  await walletModel.deleteWallet(id, req.user.id)
   return res.json({ deleted: true, id })
 }

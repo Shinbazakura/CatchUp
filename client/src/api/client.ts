@@ -3,12 +3,15 @@ import type {
   AnalyticsOverview,
   ApiToken,
   AppConfig,
+  BackupPreviewResponse,
+  BackupRestoreResponse,
   BudgetStatusResponse,
   InboxItem,
   InboxSource,
   InboxStatus,
   RecurringRule,
   RecurringRulePayload,
+  RestoreMode,
   TokenScope,
   Transaction,
   TransactionFilters,
@@ -381,4 +384,29 @@ export const api = {
     }),
 
   downloadDbBackup: () => downloadBlob('/api/backup/db', 'catchup-backup.db'),
+
+  exportPortableBackup: (format: 'json' | 'zip') =>
+    downloadBlob(
+      `/api/backup/export?format=${format}`,
+      format === 'zip' ? 'catchup-export.zip' : 'catchup-export.json',
+    ),
+
+  previewBackupRestore: (file: File) => {
+    const formData = new FormData()
+    formData.append('backup', file)
+    return request<BackupPreviewResponse>('/api/backup/restore/preview', {
+      method: 'POST',
+      body: formData,
+    })
+  },
+
+  applyBackupRestore: (file: File, mode: RestoreMode) => {
+    const formData = new FormData()
+    formData.append('backup', file)
+    formData.append('mode', mode)
+    return request<BackupRestoreResponse>('/api/backup/restore', {
+      method: 'POST',
+      body: formData,
+    })
+  },
 }
